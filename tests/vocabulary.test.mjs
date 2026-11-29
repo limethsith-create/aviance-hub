@@ -116,8 +116,12 @@ test('no file mentions a module that was deleted, even in a comment', () => {
   for (const f of sources) {
     const src = fs.readFileSync(path.join(root, f), 'utf8');
     for (const gone of RETIRED_FILES) {
+      /* As a whole filename, not as the tail of a longer one: calfeed.js is
+         not a mention of feed.js, and a substring match would ban every new
+         module whose name happens to end in a retired one. */
+      const whole = new RegExp('(^|[^\\w.-])' + gone.replace('.', '\\.'));
       assert.ok(
-        !src.includes(gone),
+        !whole.test(src),
         `${f} mentions ${gone}, which no longer exists — a stale comment is how the last two bugs got written`
       );
     }

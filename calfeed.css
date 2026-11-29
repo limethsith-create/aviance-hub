@@ -1,0 +1,29 @@
+/* The calendar feed panel, under the grid on the Calendar screen. Quiet: it
+   is set up once and then never thought about again. */
+.cf-card{border:1px solid var(--border);padding:20px 22px;margin:18px 0 8px}
+.cf-head b{font-size:var(--fs-base);font-weight:650}
+.cf-p{margin:7px 0 15px;color:var(--muted);font-size:var(--fs-small);line-height:1.65;max-width:62ch}
+.cf-err{margin:0 0 14px;color:var(--red);font-size:var(--fs-small);line-height:1.6}
+
+.cf-url{display:flex;align-items:center;gap:10px;border:1px solid var(--border);
+  background:var(--surface-2);padding:10px 12px;margin-bottom:18px;flex-wrap:wrap}
+.cf-url code{font-family:var(--mono);font-size:var(--fs-min);word-break:break-all;flex:1;min-width:0}
+
+.cf-ways{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:0;
+  border:1px solid var(--border);margin-bottom:14px}
+.cf-way{padding:14px 16px;border-right:1px solid var(--border-soft)}
+.cf-way:last-child{border-right:0}
+.cf-way b{display:block;font-size:var(--fs-small);font-weight:650;margin-bottom:5px}
+.cf-way p{margin:0;font-size:var(--fs-min);color:var(--muted);line-height:1.65}
+.cf-nw{font-family:var(--mono)}
+
+.cf-note{font-size:var(--fs-min);color:var(--muted);line-height:1.65;margin-bottom:15px}
+.cf-row{display:flex;gap:9px;flex-wrap:wrap}
+.cf-danger{color:var(--red)}
+.cf-danger:hover{border-color:var(--red)}
+
+@media(max-width:620px){
+  .cf-card{padding:16px}
+  .cf-way{border-right:0;border-bottom:1px solid var(--border-soft)}
+  .cf-way:last-child{border-bottom:0}
+}

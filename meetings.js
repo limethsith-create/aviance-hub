@@ -1804,7 +1804,11 @@ function viewCalendar(){
      because the guarantee is worked out from those answers. */
   mtLoadAwaiting();
   return mtHost('mtDueHost', mtDueBandHTML())
-       + mtHost('mtCalHost', mt.cal ? mtRenderCal(mt.cal) : mtLoading('Loading your calendar…'));
+       + mtHost('mtCalHost', mt.cal ? mtRenderCal(mt.cal) : mtLoading('Loading your calendar…'))
+       /* Under the grid: the private address that puts all of this on a phone
+          and a laptop. Set up once, then never looked at again, so it sits
+          below the calendar rather than above it. */
+       + (typeof cfHostHTML === 'function' ? cfHostHTML() : '');
 }
 /* Give whichever grid is drawn — the week or the month — exactly the height the
    window has left, so the whole working day, or the whole month, shows with no
