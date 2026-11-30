@@ -772,6 +772,8 @@ function cbRenderFacts(r, x){
       '<button class="btn" onclick="cbMessage(' + cbAttr(r.id) + ')">Message them</button>' +
       '<button class="btn ghost" onclick="cbOpenOnboarding(' + cbAttr(r.id) + ')">Onboarding checklist</button>' +
       '<button class="btn ghost" onclick="cbOpenFix(' + cbAttr(r.id) + ')">Fix their details</button>' +
+      (cbCanRewind(c) ? '<button class="btn ghost" onclick="cbOpenPlan(' + cbAttr(r.id) + ')">Change plan</button>' +
+        '<button class="btn ghost" onclick="cbOpenUndo(' + cbAttr(r.id) + ')">Undo Won</button>' : '') +
     '</div>' +
   '</section>';
 }
@@ -1444,6 +1446,81 @@ async function cbSaveFixOnce(){
   await cbLoadOne(id, true);
   cbPaint();
   return r;
+}
+
+/* Won on the wrong plan, or won by mistake. Both only make sense before they
+   have started; the database also refuses once anything is paid, and says so. */
+function cbCanRewind(c){
+  if (!c || !cbIsAdmin()) return false;
+  if (c.day1_on || c.ended_on) return false;
+  return ['won', 'onboarding'].indexOf(String(c.stage || '')) >= 0;
+}
+async function cbOpenPlan(clientId){
+  const one = (cb.one && cb.one[clientId]) || {};
+  const c = one.client || {};
+  const plans = await cbPlans();
+  const list = plans.ok ? plans.data : [];
+  const opts = list.map(p => '<option value="' + cbE(p.plan) + '"' + (p.plan === c.plan ? ' selected' : '') + '>' +
+    cbE((cbTrim(p.label) || cbTrim(p.plan)) + ' — ' + cbInt(p.calls_promised) + ' calls a month, ' + cbUsd(p.monthly_fee) + ' a month') + '</option>').join('');
+  const html = '<div class="cb-add"><h3>Change their plan</h3>' +
+    '<p class="cb-dim">The unpaid invoice and the agreement are withdrawn, and new ones go to ' + cbE(c.contact_email || 'them') + ' saying they replace the first.</p>' +
+    (!list.length ? cbErrNote('There are no plans set up yet.') : '') +
+    '<input type="hidden" id="cbPlanId" value="' + cbE(clientId || '') + '">' +
+    '<label class="cb-lab" for="cbPlanPick">Plan</label><select id="cbPlanPick" class="cb-in">' + opts + '</select>' +
+    '<label class="cb-lab" for="cbPlanTerm">Term</label><select id="cbPlanTerm" class="cb-in">' +
+      '<option value="monthly"' + (c.term !== '3month' ? ' selected' : '') + '>Monthly</option>' +
+      '<option value="3month"' + (c.term === '3month' ? ' selected' : '') + '>Three months, billed up front</option></select>' +
+    '<div class="cb-err" id="cbPlanErr" role="alert"></div>' +
+    '<div class="cb-mover-btns"><button class="btn" onclick="cbSavePlan()">Change it and send</button>' +
+    '<button class="btn ghost" onclick="closeModal()">Cancel</button></div></div>';
+  if (typeof openModal === 'function') openModal(html);
+  return html;
+}
+function cbSavePlan(){ return coreOnce('cb:plan', cbSavePlanOnce); }
+async function cbSavePlanOnce(){
+  cbShowErr('cbPlanErr', '');
+  const id = cbField('cbPlanId'), plan = cbField('cbPlanPick'), term = cbField('cbPlanTerm') || 'monthly';
+  if (!plan) { cbShowErr('cbPlanErr', 'Pick a plan.'); return cbErr('Pick a plan.'); }
+  const r = await cbRun(() => sb.rpc('change_plan', {p_client: id, p_plan: plan, p_term: term}));
+  if (!r.ok) { cbShowErr('cbPlanErr', r.error); return r; }
+  if (typeof closeModal === 'function') closeModal();
+  cbSay('Plan changed. The new agreement and invoice are on their way.');
+  await cbAfterRewind(id);
+  return r;
+}
+function cbOpenUndo(clientId){
+  const one = (cb.one && cb.one[clientId]) || {};
+  const c = one.client || {};
+  const html = '<div class="cb-add"><h3>Undo this Won</h3>' +
+    '<p class="cb-dim">Their invoice and agreement are voided, unsent emails are stopped and their channel is archived. ' +
+    'Nothing is deleted. The discovery call goes back to "call done" so you can win it again properly.</p>' +
+    '<input type="hidden" id="cbUndoId" value="' + cbE(clientId || '') + '">' +
+    '<label class="cb-lab" for="cbUndoWhy">Why</label><input id="cbUndoWhy" class="cb-in" type="text" maxlength="300" placeholder="Wrong booking, or they changed their mind">' +
+    '<label class="cb-check"><input id="cbUndoTell" type="checkbox" checked> If the agreement already went to ' + cbE(c.contact_email || 'them') + ', email them to ignore it</label>' +
+    '<div class="cb-err" id="cbUndoErr" role="alert"></div>' +
+    '<div class="cb-mover-btns"><button class="btn" onclick="cbSaveUndo()">Undo the Won</button>' +
+    '<button class="btn ghost" onclick="closeModal()">Cancel</button></div></div>';
+  if (typeof openModal === 'function') openModal(html);
+  return html;
+}
+function cbSaveUndo(){ return coreOnce('cb:undo', cbSaveUndoOnce); }
+async function cbSaveUndoOnce(){
+  cbShowErr('cbUndoErr', '');
+  const id = cbField('cbUndoId');
+  let tell = true;
+  try { const el = document.getElementById('cbUndoTell'); if (el) tell = !!el.checked; } catch (e) {}
+  const r = await cbRun(() => sb.rpc('undo_won', {p_client: id, p_reason: cbField('cbUndoWhy'), p_tell: tell}));
+  if (!r.ok) { cbShowErr('cbUndoErr', r.error); return r; }
+  if (typeof closeModal === 'function') closeModal();
+  cbSay(r.data && r.data.told ? 'Undone. They have been told to ignore the agreement.' : 'Undone. Nothing went out to them.');
+  await cbAfterRewind(id);
+  return r;
+}
+async function cbAfterRewind(id){
+  if (cb.one) delete cb.one[id];
+  cb.clients = null; cb.tried = false;
+  await cbLoadOne(id, true);
+  cbPaint();
 }
 
 /* Add a client by hand. The plans come from plan_prices, so the prices are never typed. */

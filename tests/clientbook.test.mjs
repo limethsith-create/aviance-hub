@@ -1295,3 +1295,71 @@ test('the database half changes the client, their main contact and any pending i
   assert.match(sql, /'details_fixed'/, 'the old address is kept in their history');
   assert.match(sql, /create unique index if not exists clients_one_per_booking/);
 });
+
+/* ═════════════ round 10: undo a Won, change a plan ═════════════ */
+test('Change plan and Undo Won show only to the owner, and only before they start', () => {
+  assert.equal(cbCanRewind({stage:'won'}), true);
+  assert.equal(cbCanRewind({stage:'onboarding'}), true);
+  assert.equal(cbCanRewind({stage:'won', day1_on:'2026-12-01'}), false, 'started: not here');
+  assert.equal(cbCanRewind({stage:'live'}), false);
+  assert.equal(cbCanRewind({stage:'lost'}), false, 'already undone');
+  const was = globalThis.authUser;
+  globalThis.authUser = {uid:'u2', name:'Staff', role:'employee'};
+  assert.equal(cbCanRewind({stage:'won'}), false, 'staff never see it');
+  globalThis.authUser = was;
+});
+
+test('Change plan sends the plan and term, and shows the database\'s refusal in words', async () => {
+  rpcs = [];
+  fields.cbPlanId = 'c1'; fields.cbPlanPick = 'scale'; fields.cbPlanTerm = '3month';
+  tables['rpc.change_plan'] = () => ({data:null, error:{message:'They have already paid, so the plan cannot be swapped here.'}});
+  let r = await cbSavePlan();
+  assert.equal(r.ok, false);
+  assert.match(fields['err:cbPlanErr'], /already paid/);
+  tables['rpc.change_plan'] = () => ({data:{client_id:'c1'}, error:null});
+  tables['clients.select'] = () => ({data:[client()], error:null});
+  r = await cbSavePlan();
+  assert.equal(r.ok, true);
+  assert.deepEqual(rpcs.filter(x => x.name === 'change_plan').at(-1), {name:'change_plan', args:{p_client:'c1', p_plan:'scale', p_term:'3month'}});
+  assert.ok(toasts.some(t => /Plan changed/.test(t)));
+});
+
+test('Undo Won passes the reason and whether to tell them', async () => {
+  rpcs = [];
+  fields.cbUndoId = 'c1'; fields.cbUndoWhy = 'wrong booking';
+  tables['rpc.undo_won'] = () => ({data:{client_id:'c1', told:true}, error:null});
+  tables['clients.select'] = () => ({data:[client()], error:null});
+  const r = await cbSaveUndo();
+  assert.equal(r.ok, true);
+  const u = rpcs.find(x => x.name === 'undo_won');
+  assert.ok(u, 'undo_won was called');
+  assert.equal(u.args.p_reason, 'wrong booking');
+  assert.equal(u.args.p_tell, true);
+  assert.ok(toasts.some(t => /told to ignore/.test(t)));
+});
+
+test('the database half refuses once anything is paid or started, and frees the booking', () => {
+  const sql = fs.readFileSync(new URL('../supabase/migrations/20261212_finish.sql', import.meta.url), 'utf8');
+  for (const fn of ['change_plan', 'undo_won']) {
+    const body = sql.slice(sql.indexOf('function public.' + fn), sql.indexOf('end $fn$', sql.indexOf('function public.' + fn)));
+    assert.match(body, /is_admin\(\)/, fn + ' is owner only');
+    assert.match(body, /day1_on is not null/, fn + ' refuses once started');
+    assert.match(body, /amount_paid/, fn + ' refuses once paid');
+    assert.match(body, /set status = 'void'/, fn + ' voids, never deletes');
+    assert.doesNotMatch(body, /delete from/i);
+  }
+  assert.match(sql, /booking_id = null/, 'the booking can be won again');
+  assert.match(sql, /set status = 'held', plan = null/);
+  assert.doesNotMatch(sql.slice(sql.indexOf('function public.undo_won')), /ended_on\s*=/, 'leaving tasks must not fire');
+});
+
+test('moving a kickoff or launch call resets its reminders and tells the guest', () => {
+  const sql = fs.readFileSync(new URL('../supabase/migrations/20261212_finish.sql', import.meta.url), 'utf8');
+  const body = sql.slice(sql.indexOf('function public.trg_meeting_moved'));
+  assert.match(body, /new\.reminded_24h_at := null/);
+  assert.match(body, /kind in \('booking_confirmation', 'reminder_24h', 'reminder_1h', 'reminder_5min'\)/);
+  assert.match(body, /= 'qualified' then return new/, 'client prospect calls are moved elsewhere');
+  assert.match(body, /old time/, 'the guest is told the old invite is wrong');
+  assert.match(body, /exception when others/, 'a mail problem never blocks the move');
+  assert.match(sql, /before update of starts_at on public\.meetings/);
+});
