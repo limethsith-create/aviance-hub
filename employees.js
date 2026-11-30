@@ -378,7 +378,7 @@ function employeesForget() {
 }
 
 /* ===================== 3. RENDER (pure: data in, HTML string out) ===================== */
-function empA(v) { return esc(JSON.stringify(v == null ? '' : String(v))); }
+const empA = coreAttr;
 function empEl(id) { return typeof document !== 'undefined' ? document.getElementById(id) : null; }
 
 /* 'HH:MM' in the reader's own zone, from core.js. */
@@ -510,8 +510,8 @@ function empAskHTML(what, s) {
   }
   const reset = w === 'reset';
   return `<div class="emp-ask" role="alert">
-    <p>${reset ? `Make a new code for ${esc((s && s.name) || 'her')}? Her old code stops working straight away.`
-      : `Take away ${esc((s && s.name) || 'her')}’s access? She won’t be able to sign in. Nothing is deleted — you can let her back in later.`}</p>
+    <p>${reset ? `Make a new code for ${esc((s && s.name) || 'her')}? Her old code stops working straight away and any invite link she has is switched off. Every device she is signed in on is signed out; a page she already has open stops working within the hour.`
+      : `Take away ${esc((s && s.name) || 'her')}’s access? She won’t be able to sign in, she can read nothing from the moment you press it, and her invite link stops working. Every device she is signed in on is signed out; a page she already has open stops working within the hour. Nothing is deleted — you can let her back in later.`}</p>
     <div class="emp-acts">
       <button type="button" class="btn" onclick="${reset ? `empCodeGo(${empA(s && s.id)})` : `empRevokeGo(${empA(s && s.id)})`}">${reset ? 'Yes, new code' : 'Yes, take it away'}</button>
       <button type="button" class="btn ghost" onclick="empAskNo()">No, leave it</button>
@@ -857,8 +857,21 @@ async function empRevokeGo(id, to) {
   finally { delete emp.busy[id]; }
   if (!r.ok) { emp.err = r.error; empForcePaint(); if (typeof toast === 'function') toast(r.error); return; }
   emp.err = null;
-  if (typeof toast === 'function') toast(next === 'revoked' ? (s.name || 'She') + ' can no longer sign in.' : (s.name || 'She') + ' can sign in again.');
+  if (typeof toast === 'function') toast(next === 'revoked' ? empRevokedWords(s, r.data) : (s.name || 'She') + ' can sign in again.');
   await empLoad(true);
+}
+/* What revoking did, from what staff_set_status (20261210_care.sql) answered. signed_out is how many
+   sessions were ended; -1 means Supabase refused, and the owner is told the one place to do it by hand.
+   An older database answers without it, and then nothing is claimed about devices at all. */
+function empRevokedWords(s, d) {
+  const name = (s && s.name) || 'She';
+  const x = d || {};
+  const n = Number(x.signed_out);
+  const said = [name + ' can no longer sign in.'];
+  if (x.link_cleared) said.push('Her invite link is switched off.');
+  if (n > 0) said.push('Signed out on ' + n + (n === 1 ? ' device' : ' devices') + '.');
+  else if (n < 0) said.push('Supabase would not sign her out, so do it by hand: Supabase, Authentication, Users, ' + ((s && s.email) || 'her email') + ', Sign out.');
+  return said.join(' ');
 }
 async function empWelcome(id) {
   const s = empFind(id); if (!s || emp.busy[id]) return;

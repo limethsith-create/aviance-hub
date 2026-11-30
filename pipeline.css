@@ -8,15 +8,9 @@
 .pl-section { display: flex; align-items: center; }
 
 /* ---- the lists ---- */
-.pl-list { display: grid; gap: var(--s3); }
-.pl-card { padding: var(--s4); display: grid; gap: var(--s2); cursor: pointer; }
-.pl-card:hover { border-color: var(--border-strong); }
-.pl-card:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .pl-card-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s2); }
 .pl-who { font-size: var(--fs-strong); font-weight: 650; }
 .pl-when { font-size: var(--fs-small); }
-.pl-sub { font-size: var(--fs-small); }
-.pl-goal { margin: 0; font-size: var(--fs-small); color: var(--muted); }
 
 /* ---- one enquiry ---- */
 .pl-head { display: grid; gap: var(--s2); }
@@ -59,3 +53,19 @@
 .pl-warn{color:var(--amber);font-weight:600}
 .pl-won-confirm{border-left:3px solid var(--border-strong);padding:8px 0 4px 12px;margin:6px 0}
 .pl-won-confirm p{margin:0 0 6px}
+
+/* ---- what happens to the person who booked: late, moved, follow-ups, move / cancel ---- */
+/* The "running late" card sits above everything else in the half hour around the call:
+   it is the one thing the owner may need with seconds to spare. */
+.pl-late { display: grid; gap: var(--s2); border-left: 3px solid var(--amber); }
+.pl-late .pl-acts .btn { min-height: 44px; }
+/* "Moved from …" and "delete the old Google event": information, not a warning. */
+.pl-note { border-left: 3px solid var(--border-strong); }
+.pl-note p { margin: 0; }
+.pl-note a { margin-left: var(--s1); }
+.pl-touches { display: grid; gap: var(--s3); }
+.pl-move { display: grid; gap: var(--s3); }
+.pl-box { display: grid; gap: var(--s2); border-top: 1px solid var(--border); padding-top: var(--s3); }
+.pl-check { display: flex; align-items: center; gap: var(--s2); font-size: var(--fs-small); }
+.pl-revisit .pl-acts { margin-top: 0; align-items: center; }
+.pl-revisit input[type="date"] { min-height: 36px; }

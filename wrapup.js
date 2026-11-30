@@ -40,7 +40,7 @@ async function wuRun(fn, whenEmpty){
 const WU_DELETE_CONFIRM = 'DELETE';          /* what a person must type, exactly */
 const WU_KEEP_DAYS = 30;                     /* a handover stays downloadable this long */
 
-const wuNum = v => { const n = Number(v); return Number.isFinite(n) ? n : 0 };
+const wuNum = coreNum;
 const wuToday = () => new Date().toISOString().slice(0,10);
 function wuAddDays(day, days){
   const t = Date.parse(String(day || '') + 'T12:00:00Z');
@@ -177,6 +177,26 @@ async function wuEndClient(clientId, opts){
      here — it would open and invoice a month for somebody who is walking out
      the door. Locking is the only step an ending wants. */
   const trouble = [];
+  /* 0. THE ENGINE'S HOLDS FIRST. The month-end engine will not lock a month
+     with a call nobody has marked as held or missed (it would read as not
+     delivered, and refund for it, for good), with a dispute still open, or one
+     that came up short and was never paid for. Ending used to lock straight
+     through all three. Each finished month is asked the same question the
+     engine asks (month_lock_check); one hold and nothing is ended, in words.
+     A check that cannot be made is a refusal too: this is money. */
+  const toLock = (first.data || []).filter(m => !m.locked_at && wuMonthEnded(m, lastDay));
+  if (toLock.length) {
+    if (typeof fnMonthLockCheck !== 'function')
+      return wuErr('The money side is not loaded, so whether these months are safe to lock cannot be checked. Reload the page and try again.');
+    const holds = [];
+    for (const m of toLock){
+      const ck = await fnMonthLockCheck(m.id);
+      if (!ck.ok) return wuErr('Not ended. Month ' + m.month_no + ' could not be checked before locking it: ' + ck.error);
+      if (!ck.data) return wuErr('Not ended. Month ' + m.month_no + ' could not be checked before locking it. Try again in a moment.');
+      if (String(ck.data.why_not || '').trim()) holds.push(String(ck.data.why_not).trim());
+    }
+    if (holds.length) return wuErr('Not ended. ' + holds.join(' ') + ' Sort that out first, then end them.');
+  }
   for (const m of (first.data || [])){
     if (m.locked_at) continue;
     if (!wuMonthEnded(m, lastDay)) continue;      /* not over on their last day: not ours to judge */

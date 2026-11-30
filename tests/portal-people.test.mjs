@@ -121,6 +121,13 @@ const fakeSb = {
   async rpc(name, args) {
     rpcs.push({ name, args });
     if (rpcFails[name]) return { data: null, error: rpcFails[name] };
+    if (name === 'portal_login_link') {
+      /* 20261210_care.sql: a new invite under the same rules, emailed, handed back once */
+      const inv = rows('portal_invites').find((i) => i.id === args.p_invite);
+      if (!inv) return { data: null, error: { message: 'That invite is not here any more.', code: 'P0001' } };
+      const made = await fakeSb.rpc('portal_invite_create', { p_client: inv.client_id, p_email: inv.email, p_person: inv.person_id });
+      return { data: { link_secret: made.data, email: inv.email, client_id: inv.client_id, person_id: inv.person_id, portal_role: inv.portal_role, mail_id: 'mail-1' }, error: null };
+    }
     if (name !== 'portal_invite_create') return { data: null, error: null };
     const all = rows('portal_invites');
     all.filter((i) => i.client_id === args.p_client && i.email === args.p_email && i.status === 'pending').forEach((i) => { i.status = 'revoked'; });
@@ -297,12 +304,23 @@ test('ptRevokeInvite revokes; ptResendInvite makes a NEW invite the same way and
   assert.equal((await ptResendInvite(live.id)).data.state, 'pending');
   assert.equal(rows('portal_invites').filter((i) => i.status === 'pending').length, 1, 'only ever one live invite per address');
 
-  // someone who has joined is not invited again
+  // someone who has joined gets a link to set a new password, emailed by the database (05 H3)
   const joined = rows('portal_invites').find((i) => i.status === 'pending');
   joined.status = 'accepted'; joined.accepted_at = iso(Date.now());
-  const n = rpcs.length;
-  assert.match((await ptResendInvite(joined.id)).error, /already joined/);
-  assert.equal(rpcs.length, n);
+  const relog = shape(await ptResendInvite(joined.id));
+  assert.equal(relog.ok, true);
+  assert.equal(rpcs.find((x) => x.name === 'portal_login_link').args.p_invite, joined.id);
+  assert.equal(relog.data.relogin, true);
+  assert.equal(relog.data.mailed, true, 'it is emailed to them, not only shown');
+  assert.match(relog.data.link, /^https:\/\/aviance\.store\/join\.html#raw\d+/);
+  assert.equal(joined.status, 'accepted', 'their accepted invite is left as the record it is');
+  assert.match(ptRenderInviteOnce(relog.data), /set a new password and keeps their login, their seat and their messages\. We have emailed it to them too\./);
+  // before the SQL is run, it says what to do instead
+  rpcFails.portal_login_link = { code: 'PGRST202', message: 'Could not find the function public.portal_login_link(p_invite) in the schema cache' };
+  const early = await ptResendInvite(joined.id);
+  assert.equal(early.ok, false);
+  assert.match(early.error, /make a new invite to the same address/);
+  delete rpcFails.portal_login_link;
 
   assert.match((await ptRevokeInvite('')).error, /Pick an invite/);
   assert.match((await ptResendInvite('')).error, /Pick an invite/);
@@ -409,6 +427,8 @@ test('every screen renders with zero rows in the database', async () => {
   assert.match(full, /Primary/); assert.match(full, /Expired/); assert.match(full, /Send again/);
   assert.ok(!full.includes(inv.link) && !full.includes('join.html'), 'the list never shows a link');
   assert.match(full, /ptResendFromRow\(/, 'Send again makes a new invite');
+  rows('portal_invites')[0].status = 'accepted'; rows('portal_invites')[0].accepted_at = iso(Date.now());
+  assert.match(await viewClientPeople(cid), /Send a new login link/, 'someone who joined can be sent a new login link');
 
   await ptRaiseRequest(cid, { kind: 'dispute', subject: 'A call that did not match', owner: 'u-owner' });
   const open = await viewRequests();
@@ -546,4 +566,38 @@ test('the Requests screen asks its three questions together', async () => {
   // with nothing open it still answers "Nothing open"
   rows('client_requests').length = 0;
   assert.match(await viewRequests(), /Nothing open/);
+});
+
+/* ───────────── round 9, the breaking pass: "Make primary" from a stale screen, or on a bad line ───────────── */
+
+test('Make primary for someone already removed (another tab) leaves the client with the primary they had', async () => {
+  const cid = seedClient();
+  const dana = (await ptAddPerson(cid, { fullName: 'Dana', isPrimary: true })).data;
+  const sam = (await ptAddPerson(cid, { fullName: 'Sam' })).data;
+  /* the other tab took Sam off; this tab still shows his "Make primary" */
+  db.client_people.splice(db.client_people.findIndex((p) => p.id === sam.id), 1);
+  const r = await ptSetPrimary(cid, sam.id);
+  assert.equal(r.ok, false); assert.match(r.error, /not on this client/);
+  const primaries = (await ptPeople(cid)).data.filter((p) => p.is_primary);
+  assert.deepEqual(primaries.map((p) => p.id), [dana.id], 'the client was left with no primary contact at all');
+});
+
+test('a connection that drops half-way through Make primary never leaves the client with no primary', async () => {
+  const cid = seedClient();
+  await ptAddPerson(cid, { fullName: 'Dana', isPrimary: true });
+  const sam = (await ptAddPerson(cid, { fullName: 'Sam' })).data;
+  /* the first of the two writes lands; the second one does not */
+  let n = 0;
+  const real = globalThis.sb.from;
+  globalThis.sb = { ...fakeSb, from(t) {
+    const b = real(t);
+    const up = b.update;
+    b.update = (p) => { n++; if (n === 2) { b.then = (res) => Promise.resolve({ data: null, error: { message: 'TypeError: Failed to fetch' } }).then(res); } return up(p); };
+    return b;
+  } };
+  const r = await ptSetPrimary(cid, sam.id);
+  globalThis.sb = fakeSb;
+  assert.equal(r.ok, false);
+  const primaries = (await ptPeople(cid)).data.filter((p) => p.is_primary);
+  assert.ok(primaries.length >= 1, 'no one is the primary contact after a dropped connection');
 });

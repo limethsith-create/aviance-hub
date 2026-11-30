@@ -332,7 +332,7 @@ test('a month the engine will NOT close is shown with the reason, and can still 
   assert.match(t, /Ended, but not closing by itself/);
   assert.match(t, /have not been marked as held or missed/, 'the reason, in words');
   assert.match(t, /As they stand these would refund \$3,000/);
-  assert.ok(html.includes('dgLockMonth(&#39;m1&#39;)'), 'the owner can always override the engine');
+  assert.ok(html.includes('dgLockMonth(&#39;m1&#39;, true, 3000)'), 'the owner can always override the engine — and is asked once, with the figure');
   assert.match(t, /Lock it anyway/);
 });
 
@@ -504,6 +504,7 @@ function makeDb(seed, rpcs) {
   return { sb: { from, rpc }, db, log };
 }
 const monthClock = {
+  month_lock_check: () => ({ data: { ready: true, why_not: '' }, error: null }),
   recount_month: (db, a) => {
     const m = db.client_months.find((x) => x.id === a.p_month);
     if (!m || m.locked_at) return { data: 0, error: null };
@@ -620,10 +621,10 @@ test('the final statement tells a missing count apart from a month left open on 
    ═══════════════════════════════════════════════════════════════════════════ */
 
 test('a launch past day 14 says what it costs, not just that it is late', () => {
-  /* "Not live within 14 days of kickoff → next month free" is a money promise,
-     and the board said only "Launch 2 days overdue", which reads as a slipped
-     task. Nothing in the database can mark a month free, so the least Aviance
-     can do is say it where the owner is looking at the slip. */
+  /* Clause 5.3: "not live within 14 days of the kickoff call -> next month free"
+     is a money promise. The deadline and whether it is owed now come from the
+     database (journey_json.free_month): 14 days after the KICKOFF, not the
+     launch step's planned day (payment + 14, and movable). */
   const ctx = { window: {}, console, document: { getElementById: () => null } };
   ctx.globalThis = ctx;
   vm.createContext(ctx);
@@ -632,24 +633,33 @@ test('a launch past day 14 says what it costs, not just that it is late', () => 
 
   const steps = ['kickoff', 'research', 'testing', 'build', 'onboarding', 'launch']
     .map((step, i) => ({ step, status: i < 5 ? 'done' : 'todo', planned_on: '2026-11-20' }));
+  const owed = { deadline: '2026-11-20', owed: true, days_past: 3, granted_at: null, amount: null, credit_waiting: 0 };
   const late = ctx.jyNorm({ client_id: 'c1', company: 'Harbor Co', paid_on: '2026-11-06',
-    launch_on: '2026-11-20', steps }, '2026-11-23');
+    launch_on: '2026-11-20', steps, free_month: owed }, '2026-11-23');
   assert.equal(ctx.jyOwesFreeMonth(late), true);
-  assert.match(ctx.jyFreeMonthWords(late), /Past day 14 by 3 days/);
+  assert.match(ctx.jyFreeMonthWords(late), /Not live, 3 days past 20 Nov \(14 days after the kickoff call\)/);
   assert.match(ctx.jyFreeMonthWords(late), /next month free/);
-  /* The words say what it costs; the button beside them is what applies it.
-     Nothing grants a month of fee on a date comparison alone. */
+  /* The words say what it costs; the button beside them is what applies it. */
   assert.match(ctx.jyFreeMonthButton(late), /Credit the free month/);
   assert.match(ctx.jyFreeMonthButton(late), /jyGiveFreeMonth/);
   const row = ctx.jyRenderBoardRow({ client_id: 'c1', company: 'Harbor Co', paid_on: '2026-11-06',
-    launch_on: '2026-11-20', steps }, '2026-11-23');
+    launch_on: '2026-11-20', steps, free_month: owed }, '2026-11-23');
   assert.match(strip(row), /next month free/);
 
-  /* a client who IS live, or who has days to go, is told nothing of the sort */
-  const live = ctx.jyNorm({ client_id: 'c1', company: 'Harbor Co', launch_on: '2026-11-20',
-    steps: steps.map((s) => ({ ...s, status: 'done' })) }, '2026-11-23');
-  assert.equal(ctx.jyOwesFreeMonth(live), false);
-  assert.equal(ctx.jyFreeMonthWords(live), '');
-  const early = ctx.jyNorm({ client_id: 'c1', company: 'Harbor Co', launch_on: '2026-12-10', steps }, '2026-11-23');
-  assert.equal(ctx.jyOwesFreeMonth(early), false);
+  /* the launch step overdue but the kickoff was late too: the database says not owed, and nothing is offered */
+  const notYet = ctx.jyNorm({ client_id: 'c1', company: 'Harbor Co', launch_on: '2026-11-20', steps,
+    free_month: { deadline: '2026-12-04', owed: false, days_past: 0 } }, '2026-11-23');
+  assert.ok(notYet.days_to_launch < 0);
+  assert.equal(ctx.jyOwesFreeMonth(notYet), false, 'payment + 14 is not the deadline');
+  /* once given, never again, and it says where it went */
+  const given = ctx.jyNorm({ client_id: 'c1', company: 'Harbor Co', launch_on: '2026-11-20', steps: steps.map((x) => ({ ...x, status: 'done' })),
+    free_month: { deadline: '2026-11-20', owed: false, days_past: 3, granted_at: '2026-11-24T10:00:00Z', amount: 1, applied_invoice: 'AV-2026-7', applied_month_no: 2 } }, '2026-11-30');
+  assert.equal(ctx.jyOwesFreeMonth(given), false);
+  assert.match(ctx.jyFreeMonthGiven(given), /Free month given 24 Nov: \$1 taken off invoice AV-2026-7 \(month 2\)\./);
+  assert.match(strip(ctx.jyRenderTracker('c1', { client_id: 'c1', company: 'Harbor Co', steps: steps.map((x) => ({ ...x, status: 'done' })),
+    free_month: { deadline: '2026-11-20', owed: false, granted_at: '2026-11-24T10:00:00Z', amount: 1, applied_invoice: 'AV-2026-7', applied_month_no: 2 } }, {})),
+    /Free month given/, 'and the client page shows it');
+  /* a database without the field offers nothing, rather than guess on the wrong day */
+  const old = ctx.jyNorm({ client_id: 'c1', company: 'Harbor Co', launch_on: '2026-11-20', steps }, '2026-11-23');
+  assert.equal(ctx.jyOwesFreeMonth(old), false);
 });

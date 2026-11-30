@@ -329,7 +329,11 @@ test('the funnel asks for the five columns it counts, not all thirty', async () 
   /* the funnel needs none of their answers to add up, and a booking row carries
      the prospect's name, email, phone and everything they typed */
   assert.match(SRC, /PL_FUNNEL_COLS = 'id,status,lost_reason,call_at,created_at'/);
-  assert.match(SRC, /select\(PL_FUNNEL_COLS\)/);
+  /* plus replaced_by, so a moved call is not counted twice; and the five alone when the
+     database is older than that column */
+  assert.match(SRC, /PL_FUNNEL_COLS_MOVED = PL_FUNNEL_COLS \+ ',replaced_by'/);
+  assert.match(SRC, /ask\(PL_FUNNEL_COLS_MOVED\)/);
+  assert.match(SRC, /if \(!got\.ok\) got = await ask\(PL_FUNNEL_COLS\)/);
 });
 test('plBookings pages too, and asks for the briefs a chunk of ids at a time', async () => {
   fresh();

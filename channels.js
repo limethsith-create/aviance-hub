@@ -57,7 +57,7 @@ const chv={
 };
 
 /* ===================== 1. HELPERS ===================== */
-function chvA(v){return esc(JSON.stringify(v==null?'':String(v)));}
+const chvA = coreAttr;
 function chvIsClient(){return !!(typeof authUser!=='undefined'&&authUser&&authUser.role==='client');}
 function chvIsStaff(){return !!(typeof authUser!=='undefined'&&authUser&&(authUser.role==='admin'||authUser.role==='employee'));}
 function chvMe(){return (typeof authUser!=='undefined'&&authUser&&authUser.uid)||'';}

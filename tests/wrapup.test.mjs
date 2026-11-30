@@ -92,6 +92,8 @@ function makeDb(tables, rpcs) {
 /* The month clock, as the database does it. Only the fake plays by these rules;
    wrapup.js is never allowed to know them. */
 const realRpcs = {
+  /* the engine's hold check: nothing held in these fixtures (the holds are tested below) */
+  month_lock_check: () => ({ data: { ready: true, why_not: '' }, error: null }),
   recount_month: (db, a) => {
     const m = db.client_months.find((x) => x.id === a.p_month);
     if (!m || m.locked_at) return { data: 0, error: null };
@@ -157,7 +159,7 @@ const settle = () => new Promise((r) => setTimeout(r, 5));
 test('wuEndClient refuses while a month cannot be locked, and says which month', async () => {
   const t = load(base({
     client_months: [month({ id: 'm1', month_no: 1, locked_at: '2026-09-01T00:00:00Z', verdict: 'hit' }), month({ id: 'm2', month_no: 2, starts_on: '2026-09-01', ends_on: '2026-09-30', calls_delivered: 4 })],
-  }), { recount_month: () => ({ data: 4, error: null }), lock_month: () => ({ data: null, error: { message: 'That month is still running.' } }) });
+  }), { month_lock_check: () => ({ data: { ready: true, why_not: '' }, error: null }), recount_month: () => ({ data: 4, error: null }), lock_month: () => ({ data: null, error: { message: 'That month is still running.' } }) });
 
   const r = await t.ctx.wuEndClient('c1', { reason: 'They are moving in-house', lastDay: '2026-09-30' });
   assert.equal(r.ok, false);
@@ -171,7 +173,7 @@ test('wuEndClient refuses while a month cannot be locked, and says which month',
 
 test('wuEndClient names every unlocked month when more than one is open', async () => {
   const t = load(base({ client_months: [month({ id: 'm1', month_no: 1 }), month({ id: 'm2', month_no: 2 }), month({ id: 'm3', month_no: 3 })] }),
-    { recount_month: () => ({ data: 0, error: null }), lock_month: () => ({ data: null, error: { message: 'Not yet.' } }) });
+    { month_lock_check: () => ({ data: { ready: true, why_not: '' }, error: null }), recount_month: () => ({ data: 0, error: null }), lock_month: () => ({ data: null, error: { message: 'Not yet.' } }) });
   const r = await t.ctx.wuEndClient('c1', { reason: 'done' });
   assert.equal(r.ok, false);
   assert.match(r.error, /month 1, month 2, month 3/);
@@ -210,7 +212,8 @@ test('wuEndClient locks the months through finance.js, sets ended_on and the sta
   assert.equal(ev[0].detail.last_day, '2026-09-30');
   assert.equal(ev[0].detail.refund_from_months, 6000);
   // never a server: the only rules it asked for are the finance ones
-  assert.deepEqual(t.log.filter((l) => l.rpc).map((l) => l.rpc), ['recount_month', 'lock_month']);
+  /* the engine's hold check first, then the count, then the lock */
+  assert.deepEqual(t.log.filter((l) => l.rpc).map((l) => l.rpc), ['month_lock_check', 'recount_month', 'lock_month']);
 });
 
 test('wuEndClient asks for a reason, and says so plainly', async () => {

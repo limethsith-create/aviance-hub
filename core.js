@@ -9,7 +9,7 @@
  * date-only value falls on, which on a month boundary is a refund.
  *
  * So: ONE implementation of each lives here, and every file's own name for it
- * (fnOk, cbEsc, mtWrap …) is a one-line alias to the one below. The house
+ * (fnOk, cbE, mtWrap …) is a one-line alias to the one below. The house
  * convention of one prefix per file is untouched; only the body moved.
  *
  * RULES FOR THIS FILE

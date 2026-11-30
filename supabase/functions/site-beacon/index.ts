@@ -9,12 +9,11 @@
  * Country and city come from the edge network's own headers, which are coarse
  * by design.
  *
- * The message goes wherever the secrets say. Set ALERT_PROVIDER to one of:
- *   callmebot  — WHATSAPP_PHONE (+countrycode, no spaces) and CALLMEBOT_KEY
- *   meta       — WHATSAPP_TOKEN, WHATSAPP_PHONE_ID, WHATSAPP_TO
- *   telegram   — TELEGRAM_TOKEN, TELEGRAM_CHAT_ID
- * With none set it records the visit and sends nothing, which is the right
- * behaviour before the keys exist rather than an error every few seconds.
+ * The message is queued with public.notify_owner() and sent by the owner-alerts
+ * function, which holds the provider secrets (ALERT_PROVIDER and friends) and the
+ * rules: quiet hours, hourly caps, the morning digest. This function no longer
+ * needs those secrets. Until 20261210_care.sql is run, notify_owner does
+ * not exist, the rpc fails quietly and the visit is still recorded.
  */
 import { createClient } from 'jsr:@supabase/supabase-js@2';
 
@@ -34,43 +33,43 @@ const sb = createClient(env('SUPABASE_URL'), env('SUPABASE_SERVICE_ROLE_KEY'), {
 /* Keep the stored strings short and boring: this table is read by a person. */
 const trim = (s: unknown, n: number) => String(s ?? '').slice(0, n);
 
-/* Send the owner a line. Never throws: a beacon must not fail because a
-   messaging provider is having a day. */
-async function tell(text: string): Promise<string> {
-  const how = env('ALERT_PROVIDER').toLowerCase();
+/* Hand the owner a line. Since 20261210_care.sql nothing here talks to WhatsApp or
+   Telegram any more: the line goes into public.owner_alerts through notify_owner(), and the
+   owner-alerts function sends it under the one set of rules (quiet hours, caps, the morning
+   digest). The dedupe key is what keeps it to one message per session per kind. Never throws:
+   a beacon must not fail because the alert queue is having a day. */
+async function tell(kind: string, text: string, link: string, dedupe: string): Promise<string> {
   try {
-    if (how === 'callmebot') {
-      const phone = env('WHATSAPP_PHONE'), key = env('CALLMEBOT_KEY');
-      if (!phone || !key) return 'callmebot: not configured';
-      const u = `https://api.callmebot.com/whatsapp.php?phone=${encodeURIComponent(phone)}`
-              + `&text=${encodeURIComponent(text)}&apikey=${encodeURIComponent(key)}`;
-      const r = await fetch(u);
-      return 'callmebot: ' + r.status;
-    }
-    if (how === 'meta') {
-      const token = env('WHATSAPP_TOKEN'), id = env('WHATSAPP_PHONE_ID'), to = env('WHATSAPP_TO');
-      if (!token || !id || !to) return 'meta: not configured';
-      const r = await fetch(`https://graph.facebook.com/v21.0/${id}/messages`, {
-        method: 'POST',
-        headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
-        body: JSON.stringify({ messaging_product: 'whatsapp', to, type: 'text', text: { body: text } }),
-      });
-      return 'meta: ' + r.status;
-    }
-    if (how === 'telegram') {
-      const token = env('TELEGRAM_TOKEN'), chat = env('TELEGRAM_CHAT_ID');
-      if (!token || !chat) return 'telegram: not configured';
-      const r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ chat_id: chat, text, disable_web_page_preview: true }),
-      });
-      return 'telegram: ' + r.status;
-    }
-    return 'no provider set';
+    const r = await sb.rpc('notify_owner', { p_kind: kind, p_text: text, p_link: link, p_dedupe: dedupe });
+    if (r.error) return 'not queued: ' + r.error.message;
+    kick();
+    return r.data == null ? 'not queued' : 'queued';
   } catch (e) {
-    return 'send failed: ' + (e instanceof Error ? e.message : String(e));
+    return 'not queued: ' + (e instanceof Error ? e.message : String(e));
   }
+}
+
+/* Poke owner-alerts so a visitor is told about now, not at the next minute's tick. Fire and
+   forget: if the poke fails the every-minute job sends it anyway. */
+let secret: string | null = null;
+function kick() {
+  const job = (async () => {
+    if (secret == null) {
+      const { data } = await sb.rpc('aviance_webhook_secret');
+      secret = data ? String(data) : '';
+    }
+    if (!secret) return;
+    await fetch(env('SUPABASE_URL') + '/functions/v1/owner-alerts', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-aviance-secret': secret },
+      body: '{}',
+      signal: AbortSignal.timeout(8000),
+    });
+  })().catch(() => { /* the cron tick is the safety net */ });
+  /* keep the poke alive after the beacon has answered (same as bot-draft) */
+  // deno-lint-ignore no-explicit-any
+  const rt = (globalThis as any).EdgeRuntime;
+  if (rt && typeof rt.waitUntil === 'function') rt.waitUntil(job);
 }
 
 /* Where they came from, in words a person reads rather than a URL. */
@@ -146,21 +145,33 @@ Deno.serve(async (req) => {
   let sent: string | null = null;
 
   if (!row.alerted_at) {
-    sent = await tell(
+    sent = await tell('site_visit',
       'Somebody is on aviance.online'
       + (where ? ' from ' + where : '')
       + (from ? ' (via ' + from + ')' : '')
-      + (path ? '\nPage: ' + path : '')
-      + '\nSee them: https://aviance.store/#live');
+      + (path ? '\nPage: ' + path : ''),
+      '#live', 'visit:' + key);
     await sb.from('site_visits').update({ alerted_at: now }).eq('session_key', key);
   }
 
   if (stage === 'booking' && !row.booking_alerted_at) {
-    sent = await tell(
+    sent = await tell('booking_started',
       'Someone has started booking a call'
-      + (where ? ' — ' + where : '') + '.'
-      + '\nhttps://aviance.store/#live');
+      + (where ? ' — ' + where : '') + '.',
+      '#live', 'booking:' + key);
     await sb.from('site_visits').update({ booking_alerted_at: now }).eq('session_key', key);
+  }
+
+  /* A message or an opt-in on the website. The site sends { event: 'message' | 'optin' } with
+     its beacon; no words of theirs are taken, only that it happened and on which page. One per
+     session per kind, and the site_message kind has its own hourly cap, so a stranger posting
+     to this endpoint cannot flood the owner's phone. */
+  const event = ['message', 'optin'].includes(String(body.event)) ? String(body.event) : '';
+  if (event) {
+    sent = await tell('site_message',
+      (event === 'optin' ? 'Someone opted in on aviance.online' : 'Someone sent a message on aviance.online')
+      + (where ? ' — ' + where : '') + (path ? ' (page ' + path + ')' : '') + '.',
+      '#live', 'site_' + event + ':' + key);
   }
 
   return ok({ ok: true, sent });

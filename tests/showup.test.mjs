@@ -85,13 +85,19 @@ test('a locked month is never quietly changed, and the answer says so', () => {
   assert.match(body, /already locked, so that month''s number and any refund did not move/);
 });
 
-test('the verdict is open to any approved team member, not only the owner', () => {
-  /* whoever ran the call has to be able to answer it, and a direct write to
-     qualified_calls is admin-only, which is exactly why this is a rule */
-  for (const f of ['call_verdict', 'call_verdict_by_meeting'])
-    assert.match(fn(f), /if not public\.is_approved\(\) then/, f);
-  assert.match(fn('call_verdict'), /Only the Aviance team can say whether a call happened\./);
-  assert.match(fn('call_verdict'), /security definer/);
+test('the verdict is the owner\'s alone, and the newer file says so', () => {
+  /* 20261207 opened the verdict to any approved team member. That let a
+     read-only team member record a no-show and raise a refund from the browser
+     console, so 20261211_calls.sql narrows it to the owner and drops the old
+     three-argument versions first — otherwise Postgres keeps both and every
+     call becomes ambiguous. This file is the history; that one is the rule. */
+  const NEW = fs.readFileSync(path.join(root, 'supabase/migrations/20261211_calls.sql'), 'utf8');
+  for (const f of ['call_verdict', 'call_verdict_by_meeting']) {
+    assert.match(NEW, new RegExp('drop function if exists public\\.' + f + '\\(uuid, boolean, text\\);'), f + ' drops its old shape');
+    const i = NEW.indexOf('create or replace function public.' + f + '(');
+    assert.ok(i > 0, f + ' is redefined');
+    assert.match(NEW.slice(i, i + 1600), /if not public\.is_admin\(\) then/, f + ' is owner-only');
+  }
 });
 
 test('one call per meeting, and a verdict with no call behind it says so instead of guessing', () => {

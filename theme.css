@@ -1,6 +1,6 @@
 /* ===================== AVIANCE OS — theme =====================
    The look of every screen, and the ONLY place colours, radii, shadows and type sizes are defined.
-   Loaded after the shell styles in index.html, trials.css and calendar.css. See DESIGN.md (in the portal brief).
+   Loaded after the shell styles in index.html. See DESIGN.md (in the portal brief).
    Ink-dark sidebar, off-white page, white panels with 1px hairlines (no shadow on cards), one red-orange brand
    colour used with intent (primary button, active marker, focus ring), small radii, dense type (Inter 14px).
    Light is the default; dark = body.dark (the hub's own switch) or [data-theme="dark"] on <html>. */
@@ -214,9 +214,9 @@ body.dark .btn{background:var(--brand);color:var(--brand-ink);border-color:var(-
   .modal{border-radius:var(--r) var(--r) 0 0;max-height:92vh}
 }
 
-/* ================= the screens (trials.css, calendar.css) ================= */
+/* ================= the screens ================= */
 
-/* ---- a team member: sees everything, changes nothing (the machine refuses their changes too) ---- */
+/* ---- a team member: sees everything, changes nothing ---- */
 body.ro .content .btn:not(.ro-ok){display:none!important}
 
 /* sign in: the team's own way in */

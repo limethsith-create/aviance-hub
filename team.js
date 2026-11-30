@@ -46,9 +46,6 @@ const TM_DEPT_LABEL = {
    reads as something, and nobody can be put into that role from this screen. */
 const TM_ROLES = ['admin','employee'];
 const TM_ROLE_LABEL = {admin:'Admin', employee:'Team member', staff:'Contractor (no hub)', viewer:'Viewer (no hub)'};
-/* What the database's is_approved() accepts. Kept beside the list above so the
-   two cannot drift apart again; the test pins them together. */
-const TM_ROLES_WITH_HUB = ['admin','employee'];
 const TM_TASK_STATUSES = ['todo','doing','blocked','done','cancelled'];
 const TM_OPEN_STATUSES = ['todo','doing','blocked'];
 const TM_BOARD_STATUSES = ['todo','doing','blocked','done'];
@@ -58,6 +55,7 @@ const TM_PRIORITY_LABEL = {1:'Lowest', 2:'Low', 3:'Normal', 4:'High', 5:'Urgent'
 /* What each screen is holding right now. null means "not loaded yet". */
 const tmS = {
   people:null, tasks:null, clients:null, clientsErr:'',
+  removed:null, ask:'', removing:'',
   grants:null, grantErr:'', grantBusy:false,
   err:'', dept:'', who:'', busy:false, workSeq:0
 };
@@ -66,7 +64,6 @@ const tmS = {
 
 /* The {ok,data,error} result, from core.js: one implementation, aliased to this
    file's own name for it. See core.js for why. */
-const tmOk = coreOk;
 const tmErr = coreErr;
 const tmWrap = coreWrap;
 async function tmRun(fn, whenEmpty){
@@ -117,11 +114,56 @@ async function tmPeople(){
   return tmRun(() => sb.from('profiles').select('*').order('name'), []);
 }
 
-/* Let somebody in. They keep whatever role the database gave them. */
+/* Let somebody in. They keep whatever role the database gave them. Someone
+   who was removed from the team comes back the same way, and the note that
+   they were removed goes (team_removals, 20261210_care.sql). */
 async function tmApprove(id){
   if (!id) return tmErr('Pick the person to approve first.');
-  return tmRun(() => sb.from('profiles').update({approved:true})
+  const r = await tmRun(() => sb.from('profiles').update({approved:true})
     .eq('id', id).select().single(), null);
+  if (r.ok) { try { await sb.from('team_removals').delete().eq('user_id', id); } catch (e) { /* only a label */ } }
+  return r;
+}
+
+/* Who has been taken off the team: user_id -> removed_at. A table that is not
+   there yet (the SQL not run) reads as nobody removed, never as an error on
+   the Team screen. */
+async function tmRemovals(){
+  const r = await tmRun(() => sb.from('team_removals').select('user_id,removed_at'), []);
+  const out = {};
+  if (r.ok) (r.data || []).forEach(x => { if (x && x.user_id) out[String(x.user_id)] = x.removed_at || '' });
+  return out;
+}
+
+/* "Remove from team" (06 B6). One database call does all of it, so it can
+   never half-happen: no hub, no client's prospects, no channel seat, no
+   employee login under the same account, and every live session ended.
+   Nothing they wrote is deleted, and approving them again lets them back in.
+   -> {name, signed_out, grants, channels, staff, open_tasks}
+   signed_out -1 means Supabase refused to end the sessions (see tmRemovedWords). */
+async function tmRemove(id){
+  if (!id) return tmErr('Pick the person first.');
+  if (!tmMeIsAdmin()) return tmErr('Only the owner can remove someone from the team.');
+  if (String(id) === tmMeId()) return tmErr('You cannot remove yourself. Ask another admin to do it for you.');
+  const r = await tmRun(() => sb.rpc('team_member_remove', {p_user: String(id)}), null);
+  if (!r.ok && coreFamily(r.error) === 'not-ready') {
+    return tmErr('Removing someone needs 20261210_care.sql to be run in Supabase first. Until then nobody is removed.');
+  }
+  return r;
+}
+
+/* What happened, in a sentence the owner can act on. */
+function tmRemovedWords(d, email){
+  const x = d || {};
+  const who = x.name || 'They';
+  const n = Number(x.signed_out);
+  const parts = [who + ' is off the team and can see nothing from now on.'];
+  if (n > 0) parts.push('Signed out on ' + n + (n === 1 ? ' device' : ' devices') + '; a page already open stops working within the hour.');
+  else if (n === 0) parts.push('They were not signed in anywhere.');
+  else parts.push('Supabase did not let us sign them out, so do it by hand: Supabase, Authentication, Users, ' + (email || 'their email') + ', Sign out.');
+  const t = Number(x.open_tasks) || 0;
+  if (t) parts.push(t === 1 ? 'One open task still names them: give it to someone else.' : t + ' open tasks still name them: give them to someone else.');
+  return parts.join(' ');
 }
 
 /* admin or team member. An admin cannot take away their own admin role:
@@ -434,10 +476,11 @@ async function tmLoadTeam(){
   if (tmS.busy) return;
   tmS.busy = true;
   try {
-    const [people, tasks] = await Promise.all([tmPeople(), tmTasks({status: TM_OPEN_STATUSES})]);
+    const [people, tasks, removed] = await Promise.all([tmPeople(), tmTasks({status: TM_OPEN_STATUSES}), tmRemovals()]);
     tmS.err = people.ok ? (tasks.ok ? '' : tasks.error) : people.error;
     tmS.people = people.ok ? people.data : [];
     tmS.tasks  = tasks.ok  ? tasks.data  : [];
+    tmS.removed = removed;
   } finally { tmS.busy = false }
   tmPaint('tmTeamHost', tmRenderTeam());
   tmLoadGrants();
@@ -453,9 +496,15 @@ function tmRenderTeam(today){
   const counts = {};
   open.forEach(x => { const k = String(x.assignee); counts[k] = (counts[k] || 0) + 1 });
 
-  const waiting = people.filter(p => !p.approved);
+  const gone = tmS.removed || {};
+  const isGone = p => Object.prototype.hasOwnProperty.call(gone, String(p.id));
+  const waiting = people.filter(p => !p.approved && !isGone(p));
+  const removed = people.filter(p => !p.approved && isGone(p));
   const here = people.filter(p => p.approved);
   const err = tmS.err ? tmErrorCard(tmS.err, 'tmLoadTeam()') : '';
+  const owner = tmMeIsAdmin();
+  const me = tmMeId();
+  const asking = here.find(p => String(p.id) === String(tmS.ask));
 
   const pending = waiting.length ? `
     <div class="tm-head"><h3>Waiting to be let in</h3><span class="tm-count">${waiting.length}</span></div>
@@ -471,7 +520,7 @@ function tmRenderTeam(today){
   const list = here.length ? `
     <div class="tm-head"><h3>The team</h3><span class="tm-count">${here.length}</span></div>
     <div class="card tm-tablecard"><div class="tm-scroll"><table class="tm-table">
-      <thead><tr><th>Person</th><th>Title</th><th>Role</th><th>Working on</th><th>Open tasks</th></tr></thead>
+      <thead><tr><th>Person</th><th>Title</th><th>Role</th><th>Working on</th><th>Open tasks</th>${owner ? '<th><span class="sr-only">Access</span></th>' : ''}</tr></thead>
       <tbody>${here.map(p => `<tr>
         <td><span class="tm-person"><span class="tm-av" ${p.color ? `style="background:${tmX(p.color)}"` : ''}>${tmX(tmInitials(p))}</span>
           <span class="tm-who"><b>${tmX(tmPersonName(p))}</b><small>${tmX(p.email || '')}</small></span></span></td>
@@ -479,15 +528,41 @@ function tmRenderTeam(today){
         <td><span class="tm-role tm-role-${tmX(p.role || 'none')}">${tmX(tmRoleLabel(p.role))}</span></td>
         <td>${p.status ? tmX(p.status) : '<span class="tm-muted">Nothing written yet</span>'}</td>
         <td class="tm-num">${counts[String(p.id)] || 0}</td>
+        ${owner ? `<td class="tm-act">${String(p.id) === me ? '<span class="tm-muted tm-small">You</span>'
+          : `<button class="btn ghost tm-remove" type="button" onclick="tmAskRemove('${tmX(p.id)}')"${tmS.removing ? ' disabled' : ''}>${String(tmS.removing) === String(p.id) ? 'Removing…' : 'Remove from team'}</button>`}</td>` : ''}
       </tr>`).join('')}</tbody>
-    </table></div></div>` : '';
+    </table></div></div>
+    ${asking ? tmRemoveAskHtml(asking) : ''}` : '';
+
+  const gonelist = removed.length && owner ? `
+    <div class="tm-head"><h3>Removed from the team</h3><span class="tm-count">${removed.length}</span></div>
+    <div class="card tm-pad tm-pending">
+      <p class="tm-muted tm-small">They can see nothing. Letting one back in gives them the hub again, but not their old client channels or prospects: add those again if they need them.</p>
+      ${removed.map(p => `<div class="tm-prow">
+        <span class="tm-av">${tmX(tmInitials(p))}</span>
+        <span class="tm-who"><b>${tmX(tmPersonName(p))}</b><small>${tmX((p.email || '') + (gone[String(p.id)] ? ' · removed ' + tmDay(gone[String(p.id)]) : ''))}</small></span>
+        <button class="btn ghost" type="button" onclick="tmDoApprove('${tmX(p.id)}')">Let back in</button>
+      </div>`).join('')}
+    </div>` : '';
 
   const nobody = (!here.length && !waiting.length)
     ? tmEmpty(tmIc('people'), 'Nobody here yet',
         'When somebody makes an account on the sign-in page they appear here, waiting for you to approve them.')
     : '';
   const grants = tmMeIsAdmin() ? `<div id="tmGrantHost">${tmRenderGrants()}</div>` : '';
-  return pending + err + list + nobody + grants;
+  return pending + err + list + gonelist + nobody + grants;
+}
+
+/* The "are you sure", inline (confirm() is never used), saying exactly what
+   happens and what does not. */
+function tmRemoveAskHtml(p){
+  return `<div class="card tm-pad tm-ask" role="alert">
+    <p>Remove <b>${tmX(tmPersonName(p))}</b> from the team? From the moment you press it they can see nothing: no hub, no client's prospects, no client channels. Every device they are signed in on is signed out; a page they already have open stops working within the hour. Nothing they wrote is deleted, and you can let them back in later.</p>
+    <div class="tm-acts" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+      <button class="btn" type="button" onclick="tmDoRemove('${tmX(p.id)}')">Yes, remove them</button>
+      <button class="btn ghost" type="button" onclick="tmAskRemove('')">No, keep them</button>
+    </div>
+  </div>`;
 }
 
 function viewTeam(){
@@ -499,6 +574,19 @@ function tmDoApprove(id){ return coreOnce('tm:approve:'+id, async () => {
   const r = await tmApprove(id);
   if (!r.ok) { if (typeof toast === 'function') toast(r.error); return r }
   if (typeof toast === 'function') toast('They can sign in now.');
+  await tmLoadTeam();
+  return r;
+}, typeof document !== 'undefined' ? document.activeElement : null) }
+function tmAskRemove(id){
+  tmS.ask = id ? String(id) : '';
+  tmPaint('tmTeamHost', tmRenderTeam());
+}
+function tmDoRemove(id){ return coreOnce('tm:remove:'+id, async () => {
+  const p = (tmS.people || []).find(x => String(x.id) === String(id));
+  tmS.ask = ''; tmS.removing = String(id); tmPaint('tmTeamHost', tmRenderTeam());
+  let r;
+  try { r = await tmRemove(id); } finally { tmS.removing = ''; }
+  if (typeof toast === 'function') toast(r.ok ? tmRemovedWords(r.data, p && p.email) : r.error);
   await tmLoadTeam();
   return r;
 }, typeof document !== 'undefined' ? document.activeElement : null) }

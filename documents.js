@@ -80,7 +80,7 @@ async function dcLoad(force){
 }
 
 /* ===================== 2. VIEW ===================== */
-function dcA(v){return esc(JSON.stringify(v==null?'':String(v)));}
+const dcA = coreAttr;
 function viewDocuments(){
   if(!dc.loaded&&!dc.loading)setTimeout(()=>dcLoad(false),0);
   return `<div class="dc" id="dcRoot">${dcBodyHTML()}</div>`;

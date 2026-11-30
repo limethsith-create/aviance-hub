@@ -348,21 +348,19 @@ test('a locked month that owes a refund with no refund row behind it is found', 
 test('which months a term bills on', () => {
   const bills = F('fnBillsOnMonth');
   for (const n of [1, 2, 3, 4, 5]) assert.equal(bills({ term: 'monthly' }, n), true, 'monthly bills month ' + n);
-  assert.deepEqual([1, 2, 3, 4, 5, 6, 7].map((n) => bills({ term: '3month' }, n)), [true, false, false, true, false, false, true]);
+  /* decision 2 (clause 7.1): months 1-3 on one invoice, then month to month */
+  assert.deepEqual([1, 2, 3, 4, 5, 6, 7].map((n) => bills({ term: '3month' }, n)), [true, false, false, true, true, true, true]);
   assert.equal(bills({ term: '3month' }, 0), false);
 });
 
-test('month four on a three-month term is not guessed: it is asked', () => {
+test('month four on a three-month term is not a question any more, and points at no Settings option', () => {
   const d = F('fnRenewalDecision');
-  assert.equal(d({ term: 'monthly', company: 'Acme' }, 2).decide, false);
-  assert.equal(d({ term: '3month', company: 'Prepay' }, 2).decide, false, 'month 2 is inside the term already paid');
-  assert.equal(d({ term: '3month', company: 'Prepay' }, 3).decide, false);
-  const four = d({ term: '3month', company: 'Prepay Ltd', monthly_fee: 1 }, 4);
-  assert.equal(four.decide, true);
-  assert.match(four.question, /Prepay Ltd is on a 3-month term and month 4 starts a new one/);
-  assert.match(four.question, /Nobody has said whether a 3-month client is billed again at month 4/);
-  assert.match(four.question, /nothing has been raised/);
-  assert.equal(d({ term: '3month', company: 'P' }, 7).decide, true, 'and again at month 7');
+  for (const n of [2, 3, 4, 5, 7]) {
+    const r = d({ term: '3month', company: 'Prepay Ltd', monthly_fee: 1 }, n);
+    assert.equal(r.decide, false, 'month ' + n + ' is answered by clause 7.1');
+    assert.equal(r.question, '');
+  }
+  assert.ok(!/Decide it once in Settings/.test(fs.readFileSync(path.join(root, 'finance.js'), 'utf8')), 'the Settings option never existed');
 });
 
 test('closing a month locks it, opens the next and raises its invoice', async () => {
@@ -380,16 +378,19 @@ test('closing a month locks it, opens the next and raises its invoice', async ()
   assert.deepEqual(rpcs.map((x) => x.name), ['lock_month', 'open_next_month', 'raise_invoice']);
 });
 
-test('closing a month refuses to renew a three-month term nobody has decided about', async () => {
+test('closing month 3 of a three-month term opens month 4 and bills it month to month (clause 7.1)', async () => {
   reset();
-  rpcAnswer = { lock_month: { id: 'm2c2', client_id: 'c2', month_no: 3, verdict: 'hit' } };
+  rpcAnswer = {
+    lock_month: { id: 'm2c2', client_id: 'c2', month_no: 3, verdict: 'hit' },
+    open_next_month: { id: 'm4c2', client_id: 'c2', month_no: 4 },
+    raise_invoice: { id: 'i-4', amount: 30, status: 'draft' },
+  };
   const r = await F('fnCloseMonth')('m2c2');
-  assert.equal(r.ok, true, 'the lock still happened and is not undone');
-  assert.equal(r.data.opened, null, 'and no month four was opened behind the owner');
-  assert.equal(r.data.decide.monthNo, 4);
-  assert.match(r.data.says, /Month 3 is locked\./);
-  assert.match(r.data.says, /month 4 starts a new one/);
-  assert.deepEqual(rpcs.map((x) => x.name), ['lock_month'], 'nothing was opened and nothing was billed');
+  assert.equal(r.ok, true);
+  assert.equal(r.data.decide, null, 'nothing is asked');
+  assert.equal(r.data.opened.month_no, 4);
+  assert.match(r.data.says, /Month 3 is locked, month 4 is open, and \$30 is raised as a draft/);
+  assert.deepEqual(rpcs.map((x) => x.name), ['lock_month', 'open_next_month', 'raise_invoice']);
 });
 
 test('a client who has left gets no new month and no new invoice', async () => {

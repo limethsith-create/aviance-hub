@@ -113,20 +113,26 @@ async function ptAddPerson(clientId, fields){
 }
 
 /* Exactly one primary person per client. Enforced here, in this one function:
-   everyone else is taken off first, then this person is set. */
+   this person is set FIRST, then everyone else is taken off. The other way round
+   (everyone off, then this one on) left the client with NO primary contact
+   whenever the second write did not happen — a dropped connection between the
+   two, or a "Make primary" pressed on a person another tab had already removed,
+   which took the primary off everyone and then said "not on this client". Set
+   first, a failure part-way leaves two primaries for a moment, and the next
+   press settles it; nobody is ever left with none. */
 async function ptSetPrimary(clientId, personId){
   if (!ptCanSee(clientId)) return ptDenied();
   if (!personId) return ptErr('Pick a person first.');
-
-  const off = await ptRun(() => ptSb().from('client_people').update({is_primary:false})
-    .eq('client_id', clientId).neq('id', personId).select('id'), []);
-  if (!off.ok) return off;
 
   const on = await ptRun(() => ptSb().from('client_people').update({is_primary:true})
     .eq('client_id', clientId).eq('id', personId).select(), []);
   if (!on.ok) return on;
   const rows = Array.isArray(on.data) ? on.data : (on.data ? [on.data] : []);
   if (!rows.length) return ptErr('That person is not on this client.');
+
+  const off = await ptRun(() => ptSb().from('client_people').update({is_primary:false})
+    .eq('client_id', clientId).neq('id', personId).select('id'), []);
+  if (!off.ok) return off;
   return ptOk(rows[0]);
 }
 
@@ -223,14 +229,35 @@ async function ptRevokeInvite(id){
 }
 
 /* Send it again: a NEW invite for the same person, made the same way. The old
-   link stops working (the database revokes it) and the new one is shown once. */
+   link stops working (the database revokes it) and the new one is shown once.
+   Someone who has ALREADY joined gets the same thing with a different purpose:
+   a link to set a new password (they forgot it, or it was set by the wrong
+   person). portal_login_link (20261210_care.sql) makes it under the same seat
+   rules, emails it to them, and hands it back once so it can be copied too.
+   join.html sets the password; portal-accept re-keys the login they already
+   have, so they keep their seat and their messages. */
 async function ptResendInvite(id){
   if (!id) return ptErr('Pick an invite first.');
   const old = await ptRun(() => ptSb().from('portal_invites').select(PT_INVITE_COLS).eq('id', id).maybeSingle(), null);
   if (!old.ok) return old;
   if (!old.data) return ptErr('That invite is not here any more.');
-  if (ptInviteState(old.data) === 'accepted') return ptErr('They have already joined, so there is nothing to send again.');
+  if (ptInviteState(old.data) === 'accepted') return ptLoginLink(old.data);
   return ptInvite(old.data.client_id, {email: old.data.email, personId: old.data.person_id, portalRole: old.data.portal_role});
+}
+
+async function ptLoginLink(inv){
+  const r = await ptRun(() => ptSb().rpc('portal_login_link', {p_invite: inv.id}), null);
+  if (!r.ok) {
+    if (r.error === CORE_NOT_READY || /could not find the function|portal_login_link|does not exist|switched on yet/i.test(String(r.error || '')))
+      return ptErr('Sending a new login link is not switched on until 20261210_care.sql has been run. Until then, make a new invite to the same address below; it lets them choose a new password.');
+    return r;
+  }
+  const d = r.data || {};
+  const link = ptInviteLink(typeof d.link_secret === 'string' ? d.link_secret : '');
+  if (!link) return ptErr('The link was not made. Please try again.');
+  return ptOk({client_id: inv.client_id, person_id: inv.person_id || null, email: d.email || inv.email,
+    portal_role: d.portal_role || inv.portal_role || 'viewer', state: 'pending', stateWords: ptInviteWords('pending'),
+    link: link, mailed: !!d.mail_id, relogin: true});
 }
 
 /* ===================== 3. WHAT THEY ASK FOR (requests) ===================== */
@@ -343,6 +370,7 @@ function ptInviteListHtml(invites){
       <span class="pt-acts">
         ${i.state === 'pending' ? `<button type="button" class="pt-link" onclick="ptRevokeFromRow(${ptA(i.id)})">Revoke</button>` : ''}
         ${i.state === 'expired' || i.state === 'revoked' ? `<button type="button" class="pt-link" onclick="ptResendFromRow(${ptA(i.id)})">Send again</button>` : ''}
+        ${i.state === 'accepted' ? `<button type="button" class="pt-link" onclick="ptResendFromRow(${ptA(i.id)})" title="Emails them a link to set a new password. Their old one works until they do.">Send a new login link</button>` : ''}
       </span>
     </li>`).join('') + `</ul>`;
 }
@@ -466,7 +494,9 @@ async function ptResendFromRow(id){
   try { out = await ptResendInvite(id); } finally { delete ptBusy['resend:' + id]; }
   if (!out.ok) { ptSay(out.error); return out; }
   ptShowInviteOnce(out.data);
-  ptSay('A new invite is made and the old link no longer works. Copy the new link now.');
+  ptSay(out.data && out.data.relogin
+    ? 'A link to set a new password is on its way to ' + (out.data.email || 'them') + '. It is also shown once below, if you want to send it yourself.'
+    : 'A new invite is made and the old link no longer works. Copy the new link now.');
   ptInviteChanged(out.data && out.data.client_id);
   await ptRefreshInviteList(out.data && out.data.client_id);
   return out;
@@ -479,7 +509,7 @@ function ptRenderInviteOnce(inv){
     <div class="pt-field"><label for="ptInviteLinkOut">Their link — shown once, copy it now</label>
       <input id="ptInviteLinkOut" type="text" readonly value="${ptEsc(inv.link)}" onfocus="this.select()"></div>
     <button type="button" class="pt-btn primary" onclick="ptCopyInviteLink()">Copy the link</button>
-    <p class="pt-sub">For ${ptEsc(inv.email || 'them')}. It lasts ${PT_INVITE_DAYS} days. We do not keep a copy: if it is lost, send the invite again to make a new one.</p>
+    <p class="pt-sub">For ${ptEsc(inv.email || 'them')}. It lasts ${PT_INVITE_DAYS} days.${inv.relogin ? ' It lets them set a new password and keeps their login, their seat and their messages.' + (inv.mailed ? ' We have emailed it to them too.' : '') : ''} We do not keep a copy: if it is lost, send the invite again to make a new one.</p>
   </div>`;
 }
 function ptShowInviteOnce(inv){

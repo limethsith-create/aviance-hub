@@ -748,13 +748,35 @@ test('when the clients themselves will not read, the screen says so in plain wor
 /* ═════════════ 7. the buttons ═════════════ */
 
 test('cbDoMove shows the refusal where the person is looking and leaves the page alone', async () => {
-  tables['clients.select'] = () => ({data:[client({stage:'won'})], error:null});
+  tables['clients.select'] = () => ({data:[client({stage:'booked'})], error:null});
   fields.cbMoveNote = 'they are ready';
-  const r = await cbDoMove('c1','live');
+  const r = await cbDoMove('c1','onboarding');
   assert.equal(r.ok, false);
-  assert.match(fields['err:cbMoveErr'], /would skip Onboarding/);
+  assert.match(fields['err:cbMoveErr'], /would skip Won/);
   assert.deepEqual(toasts, [], 'nothing is announced that did not happen');
   assert.deepEqual(writes(), []);
+});
+
+test('Live is never reached from the stage mover: the journey opens month one, this would not', async () => {
+  tables['clients.select'] = () => ({data:[client({stage:'onboarding'})], error:null});
+  const r = await cbDoMove('c1','live');
+  assert.equal(r.ok, false);
+  assert.match(fields['err:cbMoveErr'], /Mark the Live step done there/);
+  assert.deepEqual(writes(), [], 'no stage written, so no client sits Live with no month one');
+});
+
+test('Ending asks once, and a no leaves the client exactly as they were', async () => {
+  tables['clients.select'] = () => ({data:[client({stage:'live'})], error:null});
+  const asked = [];
+  globalThis.confirm = (q) => { asked.push(q); return false; };
+  try {
+    const r = await cbDoMove('c1','ended');
+    assert.equal(r.ok, false);
+    assert.equal(asked.length, 1);
+    assert.match(asked[0], /This cannot be undone/);
+    assert.match(asked[0], /refund/);
+    assert.deepEqual(writes(), [], 'a declined ending locks nothing and raises nothing');
+  } finally { delete globalThis.confirm; }
 });
 
 test('cbDoMove passes the note along and toasts the move', async () => {
@@ -1225,4 +1247,51 @@ test('the seats card links to the screen that makes a portal invite', () => {
   assert.match(body, /onclick="openClientPeople\('/, 'the card calls openClientPeople');
   assert.match(body, /Give someone a login/);
   assert.match(body, /Manage their logins/, 'at the limit it still leads there, to free a login');
+});
+
+/* ═════════════ round 9, the breaking pass: "Add them" pressed twice ═════════════ */
+
+test('two presses on "Add them" put the client in the book once, not twice', async () => {
+  tables['plan_prices.select'] = () => ({data:PLANS, error:null});
+  /* the insert takes a moment, as it does on a real line */
+  tables['clients.insert'] = (c) => new Promise((r) => setTimeout(() => r({data:[Object.assign({id:'c-new'}, c.payload)], error:null}), 15));
+  Object.assign(fields, {cbAddCo:'Harbor Co', cbAddName:'Pat Lee', cbAddEmail:'pat@harbor.test', cbAddSite:'', cbAddPlan:'growth', cbAddTerm:'monthly'});
+  const [a, b] = await Promise.all([cbSaveAdd(), cbSaveAdd()]);
+  assert.equal(seen('clients','insert').length, 1, 'two clients were made for one company');
+  assert.equal(a.ok, true); assert.equal(b.ok, true, 'the second press is handed the first one\'s answer');
+  assert.equal(toasts.filter((t) => /is in the book/.test(t)).length, 1);
+  /* and once it has answered, the next press is a new client */
+  Object.assign(fields, {cbAddCo:'Second Co', cbAddEmail:'x@second.test'});
+  await cbSaveAdd();
+  assert.equal(seen('clients','insert').length, 2);
+});
+
+/* ───────────── a typo in the client's email can be fixed ───────────── */
+test('Fix their details sends the corrected address to the database, and refuses a bad one first', async () => {
+  rpcs = [];
+  fields.cbFixId = 'c1'; fields.cbFixCo = 'Acme'; fields.cbFixName = 'Sam'; fields.cbFixEmail = 'sam@acme.con.';
+  // a clearly broken address never reaches the database
+  fields.cbFixEmail = 'sam at acme';
+  let r = await cbSaveFix();
+  assert.equal(r.ok, false);
+  assert.match(fields['err:cbFixErr'], /does not look right/);
+  assert.equal(rpcs.length, 0);
+  // a good one is sent, all three fields together
+  fields.cbFixEmail = 'sam@acme.com';
+  tables['rpc.client_fix_contact'] = () => ({data:{client_id:'c1', email:'sam@acme.com'}, error:null});
+  tables['clients.select'] = () => ({data:[client()], error:null});
+  r = await cbSaveFix();
+  assert.equal(r.ok, true);
+  assert.deepEqual(rpcs[0], {name:'client_fix_contact', args:{p_client:'c1', p_company:'Acme', p_name:'Sam', p_email:'sam@acme.com'}});
+  assert.ok(toasts.some(t => /sam@acme\.com/.test(t)), 'it says where email goes from now on');
+});
+
+test('the database half changes the client, their main contact and any pending invite together', () => {
+  const sql = fs.readFileSync(new URL('../supabase/migrations/20261211_integration.sql', import.meta.url), 'utf8');
+  assert.match(sql, /if not public\.is_admin\(\) then/);
+  assert.match(sql, /update public\.clients/);
+  assert.match(sql, /update public\.client_people/);
+  assert.match(sql, /update public\.portal_invites set email = v_em/);
+  assert.match(sql, /'details_fixed'/, 'the old address is kept in their history');
+  assert.match(sql, /create unique index if not exists clients_one_per_booking/);
 });

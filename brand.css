@@ -89,7 +89,7 @@
 /* the handful of things that read as dots stay round */
 .notif-item .nd,.toast .tdot,
 .jy-dot,.jy-step-dot,.tmc-chip-x,
-.mt-dot,.cb-dot,.emp-dot{border-radius:999px!important}
+.mt-dot,.emp-dot{border-radius:999px!important}
 
 /* one micro-label recipe, used by name below */
 .dc-gname,.cmdk-group,.field label,.field.row2>div label,

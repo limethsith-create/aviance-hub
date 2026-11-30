@@ -187,16 +187,15 @@ test('two clicks on Lock month open ONE next month, not two', async () => {
   assert.deepEqual(tables.client_months.filter((m) => m.client_id === 'c1').map((m) => m.month_no), [1, 2], 'no month three that nobody sold');
 });
 
-test('Month end says what the close actually did: a 3-month term reaching month 4 is a refusal, not "opened and invoiced"', async () => {
+test('Month end says what the close actually did: a 3-month term reaching month 4 carries on month to month (clause 7.1)', async () => {
   closeFixture(); toasts = [];
   await F('dgLockMonth')('p3');
   const said = toasts[toasts.length - 1];
-  assert.match(said, /Month 3 is locked\./);
-  assert.match(said, /nothing has been raised/);
-  assert.ok(!/opened and invoiced/.test(said), 'it must not announce a month and an invoice that do not exist');
-  assert.equal(rpcs.filter((r) => r.name === 'open_next_month').length, 0);
+  assert.match(said, /Month 3 is locked, month 4 is open, and \$9 is raised as a draft/);
+  assert.ok(!/Settings/.test(said), 'it points at no Settings option');
+  assert.equal(rpcs.filter((r) => r.name === 'open_next_month').length, 1);
   /* and the sentence stays on the screen, not only in a toast that fades */
-  assert.match(F('dgRenderMonthEnd')({ months: [], held: [], lastClose: F('dg').lastClose }), /nothing has been raised/);
+  assert.match(F('dgRenderMonthEnd')({ months: [], held: [], lastClose: F('dg').lastClose }), /month 4 is open/);
   /* the monthly one says what it did, with the figure */
   closeFixture(); toasts = [];
   await F('dgLockMonth')('m1');
@@ -322,6 +321,7 @@ test('ending a client goes through the orderly ending: finished months lock, unf
     client_stage_history: [], client_events: [], outreach_campaigns: [], outreach_accounts: [],
   });
   rpcDo = {
+    month_lock_check: () => ({ data: { ready: true, why_not: '' }, error: null }),
     recount_month: () => ({ data: 2, error: null }),
     lock_month: (a) => { const m = tables.client_months.find((x) => x.id === a.p_month); m.locked_at = 'now'; m.verdict = 'missed'; m.refund_due = 1500;
       tables.refunds.push({ id: 'r2', client_id: 'e', month_id: m.id, amount: 1500, status: 'owed' }); return { data: m, error: null }; },

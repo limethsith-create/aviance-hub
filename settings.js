@@ -418,10 +418,6 @@ function stShowPay(r){
   if(!r.ok){ el.innerHTML=`<p class="st-err">${esc(r.error)}</p>`; return }
   el.innerHTML=stRenderPay(r.data);
 }
-async function stLoadPay(){
-  const el=document.getElementById('stPay'); if(!el)return;
-  stShowPay(await stPay());
-}
 function stSubmitPay(){ return coreOnce('st:pay', async () => {
   const msg=document.getElementById('stPayMsg'); if(msg)msg.textContent='Saving…';
   const r=await stSavePay(stReadPay());
@@ -431,6 +427,31 @@ function stSubmitPay(){ return coreOnce('st:pay', async () => {
   if(typeof toast==='function')toast('The payment details are saved.');
   return r;
 }, typeof document !== 'undefined' ? document.activeElement : null) }
+
+/* ---- The mail room ---- */
+/* mail_health() existed with no caller (owner rehearsal F-11), so an email that
+   failed for good — a welcome to a mistyped address, an invoice — was seen by
+   nobody. Owner only; the database refuses anyone else. */
+async function stMailHealth(){ return stRun(()=>sb.rpc('mail_health'), null) }
+const ST_MAIL_KIND={portal_invite:'Welcome email',agreement:'Agreement and invoice',booking_confirmation:'Booking confirmation',
+  reminder_24h:'Reminder (a day before)',reminder_1h:'Reminder (an hour before)',reminder_5min:'Reminder (5 minutes before)',
+  staff_invite:'Team invite',friday_update:'Friday update',handover:'Handover',other:'Email'};
+function stRenderMail(d){
+  const x=d||{}; const list=Array.isArray(x.problems)?x.problems:[];
+  const n=k=>Number(x[k])||0;
+  if(!list.length&&!n('failed')&&!n('stuck')&&!n('late'))
+    return `<p class="st-note">Nothing is stuck. Every email queued has gone or is about to.</p>`+(n('retrying')?`<p class="st-note">${esc(n('retrying')+(n('retrying')===1?' email is':' emails are')+' being retried.')}</p>`:'');
+  const sum=[n('failed')?n('failed')+' failed for good':'',n('stuck')?n('stuck')+' stuck sending':'',n('late')?n('late')+' late to leave':'',n('retrying')?n('retrying')+' retrying':''].filter(Boolean).join(' · ');
+  return `<p class="st-err">${esc(sum)}</p>`+(list.length?`<table class="st-tab"><thead><tr><th>What</th><th>To</th><th>Subject</th><th>Why</th><th>Queued</th></tr></thead><tbody>`
+    +list.map(p=>`<tr><td>${esc(ST_MAIL_KIND[p.kind]||'Email')}</td><td>${esc(p.to_email||'')}</td><td>${esc(p.subject||'')}</td>
+      <td>${esc(p.status==='failed'?(p.error||'It failed five times'):'Stuck while sending')}</td><td>${esc(stWhen(p.created_at))}</td></tr>`).join('')
+    +`</tbody></table><p class="st-note">A wrong address: correct it on the client's page and send it again from there.</p>`:'');
+}
+async function stLoadMail(){
+  const el=document.getElementById('stMail'); if(!el)return;
+  const r=await stMailHealth();
+  el.innerHTML=r.ok?stRenderMail(r.data):`<p class="st-err">${esc(r.error)}</p>`;
+}
 
 /* ---- Screens ---- */
 function stRow(label,html,hint){
@@ -451,7 +472,10 @@ function viewSettings(){
   <div id="stBiz" class="st-wrap">Loading…</div></div>
 <div class="card"><h3>Payment details</h3>
   <p class="st-note">How a client is told to pay. Switch on the ways you really accept, fill each one in, and mark the one to show first. Until one of them has something in it, an invoice can only say the details are coming.</p>
-  <div id="stPay" class="st-wrap">Loading…</div></div>`:'');
+  <div id="stPay" class="st-wrap">Loading…</div></div>
+<div class="card"><h3>Email that did not go</h3>
+  <p class="st-note">Welcome emails, agreements, invoices and reminders that failed or are stuck. A typo in a client's address shows up here.</p>
+  <div id="stMail" class="st-wrap">Loading…</div></div>`:'');
 }
 
 /* "Payments and documents" and "Payment details" are two cards over ONE database
@@ -460,6 +484,7 @@ function viewSettings(){
 async function stLoad(){
   stLoadMe(); stLoadCal(); stLoadOut();
   if(!stIsAdmin())return;
+  stLoadMail();
   const r=await stBiz();
   stShowBiz(r); stShowPay(r);
 }
@@ -468,10 +493,6 @@ function stShowBiz(r){
   const el=document.getElementById('stBiz'); if(!el)return;
   if(!r.ok){ el.innerHTML=`<p class="st-err">${esc(r.error)}</p>`; return }
   el.innerHTML=stRenderBiz(r.data);
-}
-async function stLoadBiz(){
-  const el=document.getElementById('stBiz'); if(!el)return;
-  stShowBiz(await stBiz());
 }
 function stSubmitBiz(){ return coreOnce('st:biz', async () => {
   const msg=document.getElementById('stBizMsg'); if(msg)msg.textContent='Saving…';

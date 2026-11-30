@@ -106,7 +106,7 @@ vm.runInContext(SRC + `
   empIsOwner,EMP_NOT_READY,EMP_CODE_NOT_READY,EMP_FILES_NOT_READY,EMP_BUCKET,EMP_BODY_MAX,
   empMenuHTML,empHeadHTML,empPresence,empDotHTML,empDeleteMessage,empClearChannel,
   empMenuToggle,empDelGo,empClearGo,
-  empLinkNew,empLinkHTML,empLinkGo,empLinkHide,empCopyLink,empCopyCode,empPaint,empLoadMessages,empOnRender,EMP_LINK_BASE};`,
+  empLinkNew,empLinkHTML,empLinkGo,empLinkHide,empCopyLink,empCopyCode,empPaint,empLoadMessages,empOnRender,EMP_LINK_BASE,empRevokedWords};`,
   sandbox, { filename: 'employees.js' });
 const A = sandbox.api;
 
@@ -357,7 +357,8 @@ test('generating a code: he is asked first when there already is one, and a fail
   assert.match(menu, /empAskYes\('reset'/);
   assert.doesNotMatch(A.empPanelHTML(her, A.empCtx()), /Reset code<\/button>/, 'not loose on the screen');
   const ask = A.empAskHTML('reset', { id: 's1', name: NASTY });
-  assert.match(ask, /Her old code stops working straight away/);
+  assert.match(ask, /Her old code stops working straight away and any invite link she has is switched off\. Every device she is signed in on is signed out; a page she already has open stops working within the hour\./,
+    'true since 20261210_care.sql: staff_link_auth ends her sessions and clears the link on a reset');
   assert.ok(ask.includes(sandbox.esc(NASTY)));
   // she has none yet: it goes straight through
   const fresh = A.empMenuHTML(A.emp.list.find((s) => s.id === 's3'), Object.assign(A.empCtx(), { menuOpen: 's3' }));
@@ -953,4 +954,35 @@ test('a write that throws gives the button back — and is attempted once, never
   await run('empRevokeGo("s1", "revoked")');
   assert.equal(run('emp.busy.s1'), undefined);
   assert.equal(run('globalThis.__n'), 1, 'never applied twice');
+});
+
+
+/* ───────────── what revoking and resetting really do (06 B7) ───────────── */
+
+test('the revoke question says what is true: signed out, link off, nothing deleted', () => {
+  const ask = A.empAskHTML('revoke', { id: 's1', name: 'Dilini' });
+  assert.match(ask, /she can read nothing from the moment you press it, and her invite link stops working/);
+  assert.match(ask, /signed out; a page she already has open stops working within the hour/);
+  assert.match(ask, /Nothing is deleted/);
+});
+
+test('after revoking, the owner is told what the database actually did', () => {
+  assert.equal(A.empRevokedWords({ name: 'Dilini' }, { link_cleared: true, signed_out: 2 }),
+    'Dilini can no longer sign in. Her invite link is switched off. Signed out on 2 devices.');
+  assert.equal(A.empRevokedWords({ name: 'Dilini' }, { ok: true }), 'Dilini can no longer sign in.',
+    'an older database answer claims nothing about devices');
+  assert.match(A.empRevokedWords({ name: 'Dilini', email: 'dilini@gmail.com' }, { signed_out: -1 }),
+    /Supabase would not sign her out, so do it by hand: Supabase, Authentication, Users, dilini@gmail\.com, Sign out\./);
+});
+
+test('the SQL under it: revoking and a reset end her sessions and clear her link', () => {
+  const sql = fs.readFileSync(path.join(root, 'supabase/migrations/20261210_care.sql'), 'utf8');
+  const body = (n) => { const at = sql.indexOf('create or replace function public.' + n + '('); assert.ok(at >= 0, n); return sql.slice(at, sql.indexOf('$fn$;', at)); };
+  const set = body('staff_set_status');
+  assert.match(set, /if v_status = 'revoked' then\s+update public\.staff set link_hash = null, link_expires_at = null, link_made_at = null where id = p_staff;\s+n_sess := public\.end_sessions_for\(v_user\);/);
+  const link = body('staff_link_auth');
+  assert.match(link, /v_reset := v_old_hash is not null and nullif\(btrim\(coalesce\(p_code_hash, ''\)\), ''\) is not null;/,
+    'only a NEW code over an OLD one: caller-link re-ties with an empty hash and must keep her link');
+  assert.match(link, /status = case when status = 'revoked' then 'revoked' else 'invited' end/, 'a reset never un-revokes');
+  assert.match(body('end_sessions_for'), /delete from auth\.sessions where user_id = p_user;[\s\S]*return -1;/);
 });

@@ -68,7 +68,6 @@
     try { var last = decodeURIComponent(new URL(u).pathname.split('/').pop() || ''); return last || 'Attached link'; } catch (e) { return 'Attached link'; }
   }
   function iso(v) { if (v instanceof Date) return v.toISOString(); return String(v); }
-  function noop() {}
 
   async function myId() {
     var s = need(client());

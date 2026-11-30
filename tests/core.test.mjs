@@ -433,7 +433,7 @@ const ALIASES = [
     obEsc: 'coreEsc', obMoney: 'coreUsd' }],
   [['finance.js', 'wrapup.js'], { wuOk: 'coreOk', wuErr: 'coreErr', wuWrap: 'coreWrap',
     wuE: 'coreEsc', wuAttr: 'coreAttr', wuUsd: 'coreUsd' }],
-  [['team.js'], { tmOk: 'coreOk', tmErr: 'coreErr', tmWrap: 'coreWrap', tmX: 'coreEsc',
+  [['team.js'], { tmErr: 'coreErr', tmWrap: 'coreWrap', tmX: 'coreEsc',
     tmToday: 'coreTodayKey' }],
   [['digest.js'], { dgOk: 'coreOk', dgErr: 'coreErr', dgWrap: 'coreWrap', dgEsc: 'coreEsc' }],
   [['journey.js'], { jyOk: 'coreOk', jyE: 'coreEsc', jyAttr: 'coreAttr', jyToday: 'coreTodayKey' }],

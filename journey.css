@@ -145,3 +145,5 @@
    sit on one line, so the cost and the fix are never in two places. */
 .jy-free-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .jy-free-row .jy-free{min-height:30px;padding:4px 10px;font-size:var(--fs-min)}
+/* once given: where the free month went, quiet, not an alarm */
+.jy-free-given{color:var(--muted, inherit)}

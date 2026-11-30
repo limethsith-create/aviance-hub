@@ -11,15 +11,9 @@ server. There is no `machineFetch`, no `MACHINE_URL`, no email-distributor.
 - Globals: `sb` (Supabase client), `authUser`, `esc()`, `val()`, `errEl()`,
   `emptyState(icon,title,sub,btn,action)`, `toast(msg)`, `openModal(html)`,
   `closeModal()`, `render(viewName)`, `I` (icon map).
-- Every data function returns `{ok, data, error}` and NEVER throws. Copy this
-  plumbing from finance.js:
-
-```js
-function xxOk(data){ return {ok:true, data, error:''} }
-function xxErr(e){ const m=(e&&(e.message||e.error_description||e.msg))||String(e||'Something went wrong.'); return {ok:false,data:null,error:m} }
-function xxWrap(res, whenEmpty){ if(!res) return xxErr('No answer from the database.'); if(res.error) return xxErr(res.error); return xxOk(res.data==null?whenEmpty:res.data) }
-async function xxRun(fn, whenEmpty){ try{ return xxWrap(await fn(), whenEmpty) }catch(e){ return xxErr(e) } }
-```
+- Every data function returns `{ok, data, error}` and NEVER throws. The plumbing
+  is in core.js (`coreOk`, `coreErr`, `coreWrap`): alias it under your prefix
+  (`const xxOk = coreOk;`), never copy it. tests/core.test.mjs fails on a copy.
 
 - Prefix every global function in your file with your own short prefix so two
   files never collide.

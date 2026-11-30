@@ -136,12 +136,24 @@ function jyNorm(j, today){
     : ((steps.find(s => s.step === 'launch') || {}).planned_on || '');
   let days = x.days_to_launch != null && Number.isFinite(Number(x.days_to_launch)) ? jyInt(x.days_to_launch) : jyDaysBetween(t, launch);
   const done = steps.filter(s => s.status === 'done').length;
+  /* clause 5.3, as journey_json works it out: the deadline is 14 days after the
+     KICKOFF CALL (not the launch step's planned day, which is payment + 14 and
+     moves when the owner moves it), and whether the free month was already
+     given. Null on a database without it. */
+  const fm = x.free_month && typeof x.free_month === 'object' ? x.free_month : null;
+  const free = fm ? {
+    deadline: jyIsDay(String(fm.deadline || '').slice(0, 10)) ? String(fm.deadline).slice(0, 10) : '',
+    owed: fm.owed === true, daysPast: fm.days_past == null ? null : jyInt(fm.days_past),
+    grantedAt: fm.granted_at || null, amount: fm.amount == null ? null : jyInt(fm.amount),
+    waiting: jyInt(fm.credit_waiting), invoice: jyTrim(fm.applied_invoice), monthNo: fm.applied_month_no == null ? null : jyInt(fm.applied_month_no),
+  } : null;
   return {
     client_id: jyTrim(x.client_id), company: jyTrim(x.company) || 'Unnamed client',
     paid_on: jyTrim(x.paid_on).slice(0, 10), launch_on: launch, days_to_launch: days,
     steps, next: steps.find(s => s.step === nextKey) || null,
     late: steps.filter(s => s.late).length, done, total: steps.length,
     live: steps.length > 0 && done === steps.length,
+    free,
   };
 }
 
@@ -244,22 +256,32 @@ function jyPill(s, opts){
   '</li>';
 }
 /* THE OTHER GUARANTEE.
-   The agreement says: not live within 14 days of kickoff and their next month
-   is free. Day 14 is the launch step's planned day, so this board already
-   knows the day the promise is broken — and said only "Launch 2 days overdue",
-   which reads as a slipped task and not as a month of fee. Nothing in the
-   database marks a month free (a month's fee comes from clients.monthly_fee,
-   and there is no per-month fee or free flag), so Aviance cannot apply it by
-   itself; the least it can do is say what the slip costs, on the screen where
-   the owner is looking at the slip. */
+   Clause 5.3: not live within 14 days of the KICKOFF CALL and their next month
+   is free. This used to read the launch step's planned day, which is payment
+   + 14 (so the button showed two days before anything was owed, showed for a
+   client late to their own kickoff, and moved when the step was moved), and it
+   showed for ever, so a second press gave a second month. Now the database
+   says (journey_json.free_month): the deadline from the kickoff, whether it is
+   owed — which stays true after they go live late, until it is given — and
+   once given, never again. */
 function jyOwesFreeMonth(n){
-  return !!(n && !n.live && n.days_to_launch != null && n.days_to_launch < 0);
+  return !!(n && n.free && n.free.owed);
 }
 function jyFreeMonthWords(n){
   if (!jyOwesFreeMonth(n)) return '';
-  const d = Math.abs(jyInt(n.days_to_launch));
-  return 'Past day 14 by ' + d + (d === 1 ? ' day' : ' days') +
-    ': the agreement makes their next month free.';
+  const d = jyInt(n.free.daysPast);
+  return (n.live ? 'Went live ' : 'Not live, ') + d + (d === 1 ? ' day' : ' days') + ' past ' + jyDate(n.free.deadline) +
+    ' (14 days after the kickoff call): the agreement makes their next month free.';
+}
+/* Once given: where the month went. Shown on the client page and the board, so
+   nobody has to remember it at invoice time and nobody gives it twice. */
+function jyFreeMonthGiven(n){
+  const f = n && n.free;
+  if (!f || !f.grantedAt) return '';
+  const amt = f.amount == null ? 'One month' : coreUsd(f.amount);
+  return 'Free month given ' + jyDate(String(f.grantedAt).slice(0, 10)) + ': ' +
+    (f.invoice ? amt + ' taken off invoice ' + f.invoice + (f.monthNo ? ' (month ' + f.monthNo + ')' : '') + '.'
+               : amt + ' comes off their next invoice.');
 }
 /* The button beside those words. A month of fee is too much money to move on a
    date comparison, so nothing grants it on its own — but the owner should not
@@ -297,6 +319,7 @@ function jyRenderBoardRow(j, today){
     jyLaunchBadge(n) +
     (jyOwesFreeMonth(n) ? '<p class="jy-sub jy-free-row" role="alert"><b class="jy-late-t">' +
       jyE(jyFreeMonthWords(n)) + '</b> ' + jyFreeMonthButton(n) + '</p>' : '') +
+    (jyFreeMonthGiven(n) ? '<p class="jy-sub jy-free-given">' + jyE(jyFreeMonthGiven(n)) + '</p>' : '') +
     '<div class="jy-row-foot">' +
       '<div class="jy-row-next">' +
         (nx ? '<span class="jy-next-l">Next</span><span class="jy-next-t">' + jyE(nx.title) + '</span>' +
@@ -388,6 +411,8 @@ function jyRenderTracker(clientId, j, meta){
       jyLaunchBadge(n) +
     '</div>' +
     '<div class="jy-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + jyE(pct) + '" aria-label="Steps done"><span style="width:' + jyE(pct) + '%"></span></div>' +
+    (jyOwesFreeMonth(n) ? '<p class="jy-sub jy-free-row" role="alert"><b class="jy-late-t">' + jyE(jyFreeMonthWords(n)) + '</b> ' + (m.admin ? jyFreeMonthButton(n) : '') + '</p>' : '') +
+    (jyFreeMonthGiven(n) ? '<p class="jy-sub jy-free-given">' + jyE(jyFreeMonthGiven(n)) + '</p>' : '') +
     '<ol class="jy-steps">' + n.steps.map(s => jyRenderStepRow(clientId, s, n.next && n.next.step === s.step)).join('') + '</ol>';
 }
 
@@ -553,9 +578,18 @@ function jyOpen(clientId){
   if (typeof openClient === 'function') return openClient(clientId);
   return false;
 }
+/* Done on Live starts month one: the guarantee clock, and month one's double
+   refund, start that day and do not stop. A stray tap is asked about once. */
+function jyLaunchQuestion(company){
+  return 'Mark ' + (company || 'this client') + ' live today? Month one starts now: the guarantee clock runs from today and cannot be stopped.';
+}
 async function jyMark(clientId, step, status){
   const key = 'set:' + clientId + ':' + step;
   if (jy.busy[key]) return jyErr('Still working on it.');
+  if (step === 'launch' && status === 'done' && typeof confirm === 'function') {
+    const one = jyNorm(jy.one[clientId] || (Array.isArray(jy.board) ? jy.board.find(j => j && j.client_id === clientId) : null));
+    if (!confirm(jyLaunchQuestion(one.company))) return jyErr('Left alone.');
+  }
   jy.busy[key] = true;
   let r;
   try { r = await jySet(clientId, step, status); } finally { delete jy.busy[key]; }
@@ -571,14 +605,14 @@ async function jyGiveFreeMonth(clientId, company){
   if (!clientId) return jyErr('Pick the client first.');
   const who = String(company || 'this client');
   if (typeof confirm === 'function' &&
-      !confirm('Credit ' + who + ' one free month? It comes off their next invoice.')) {
+      !confirm('Credit ' + who + ' one free month (clause 5.3, late launch)? One month\'s fee comes off their next invoice. It can be given once.')) {
     return jyErr('Left alone.');
   }
   const r = await jyOnce('free:' + clientId, () =>
     (typeof fnGrantFreeMonth === 'function'
       ? fnGrantFreeMonth(clientId, 'Launch ran past day 14.')
       : Promise.resolve(jyErr('The money screens are not loaded on this page.'))));
-  jySay(r.ok ? 'One free month credited — it comes off their next invoice.' : r.error);
+  jySay(r.ok ? 'One free month credited' + (r.data && r.data.amount ? ' (' + coreUsd(r.data.amount) + ')' : '') + ' — it comes off their next invoice.' : r.error);
   if (r.ok) await jyAfter(clientId, null);
   return r;
 }

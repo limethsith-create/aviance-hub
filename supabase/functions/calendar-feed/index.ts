@@ -61,6 +61,7 @@ const day = (iso: string) => new Date(iso).toISOString().slice(0, 10).replace(/-
  * breakfast, not something to be interrupted about. */
 const MARK: Record<string, string> = {
   call: '', block: '', month: '[Month ends] ', invoice: '[Invoice] ', task: '[To do] ',
+  client_call: '[Client] ',
 };
 
 Deno.serve(async (req) => {
@@ -130,7 +131,10 @@ Deno.serve(async (req) => {
       lines.push('LOCATION:' + esc(r.link));
     }
     if (r.kind === 'block') lines.push('TRANSP:OPAQUE');
-    if (allDay) lines.push('TRANSP:TRANSPARENT');
+    /* All-day reminders and clients' own calls are things to know about, not
+       time he is busy: a calendar that blocks his day for a call the client is
+       running would turn away his own bookings. */
+    if (allDay || r.kind === 'client_call') lines.push('TRANSP:TRANSPARENT');
     if (r.changed_at) lines.push('LAST-MODIFIED:' + utc(r.changed_at));
     lines.push('CATEGORIES:' + esc(r.kind));
     if (r.kind === 'call') {

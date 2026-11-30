@@ -134,7 +134,7 @@ async function mtRun(fn, whenEmpty){
 
 function mtNow(){ return mt.now ? new Date(mt.now) : new Date() }
 function mtZoneOk(z){ if(!z||typeof z!=='string')return false; try{ new Intl.DateTimeFormat('en-US',{timeZone:z}); return true }catch(e){ return false } }
-function mtPad(n){ return (n<10?'0':'')+n }
+const mtPad = corePad2;
 /* "07:00" → 420 minutes after midnight; NaN when it is not a time. */
 function mtHmMin(hm){
   const m = /^(\d{1,2}):(\d{2})/.exec(String(hm==null?'':hm).trim());
@@ -309,7 +309,10 @@ async function mtBusy(fromIso, toIso){
   if(!bk.ok) return bk;
   if(!bl.ok) return bl;
   const taken = [];
-  (ms.data||[]).filter(mtHoldsTime).forEach(m=>{
+  /* A client's prospect call (kind 'qualified') is on the CLIENT's calendar, not
+     the owner's: it never takes his time and never blocks a slot on his website.
+     The database's free_slots() leaves it out the same way (build/calls.sql). */
+  (ms.data||[]).filter(mtHoldsTime).filter(m => !mtIsClientCall(m)).forEach(m=>{
     const d = mtParseDate(m.starts_at); if(!d) return;
     taken.push({from:d.getTime(), to:d.getTime()+mtMinutesOf(m,st)*60000, kind:'meeting', row:m});
   });
@@ -419,6 +422,12 @@ async function mtBook(b){
 
   const kind = String(o.kind||'').trim();
   if(!MT_KINDS[kind]) return mtErr('That is not a kind of call we book. Pick one of: '+Object.keys(MT_KINDS).join(', ')+'.');
+  /* A client's prospect call is never written here. A bare meetings row of kind
+     'qualified' had no qualified_calls row behind it (so it could never count),
+     took the owner's slot, was given Aviance's own room and was sent Aviance's
+     discovery-call emails. mtBookCall writes both rows in one go, in the
+     client's name. */
+  if(kind === 'qualified') return mtErr('A client\u2019s booked call is added with \u201cAdd a booked call\u201d, so it counts towards their month.');
   const d = mtParseDate(o.startsAt);
   if(!d) return mtErr('That start time is not a time I can read.');
   const minutes = mtMinutesOf({minutes:o.minutes}, st);
@@ -530,6 +539,18 @@ async function mtReschedule(id, startsAt){
   const m = cur.data;
   if(String(m.status) === 'cancelled') return mtErr('That call was cancelled. Book a new one instead of moving it.');
   const wasAt = m.starts_at;                 // the time it is leaving, before anything is written
+  /* A client's prospect call moves through one database rule: the meeting, its
+     qualified_calls row, both months and the prospect's reminders together, by
+     the client's diary and not the owner's hours. Only if that rule is not in
+     the database yet does it fall through to the old path below. */
+  const client = mtIsClientCall(m);
+  if(client){
+    const d0 = mtParseDate(startsAt);
+    if(!d0) return mtErr('That new start time is not a time I can read.');
+    const r = await mtRun(() => sb.rpc('qualified_call_move', {p_meeting: id, p_starts: d0.toISOString()}), null);
+    if(r.ok && r.data && r.data.ok) return mtRun(() => sb.from('meetings').select('*').eq('id', id).single(), null);
+    if(!r.ok && !mtNotReady(r.error)) return r;
+  }
 
   const d = mtParseDate(startsAt);
   if(!d) return mtErr('That new start time is not a time I can read.');
@@ -537,12 +558,17 @@ async function mtReschedule(id, startsAt){
   const startMs = d.getTime();
   if(startMs < mtNow().getTime()) return mtErr('That time has already passed.');
   const own = String(m.kind) === 'other';
-  const win = own ? '' : mtWindowProblem(startMs, minutes, st);
+  const win = own || client ? '' : mtWindowProblem(startMs, minutes, st);
   if(win) return mtErr(win);
 
   const busy = await mtBusy(new Date(startMs).toISOString(), new Date(startMs+minutes*60000).toISOString());
   if(!busy.ok) return busy;
-  const clash = (busy.data.taken||[]).find(t =>
+  /* the owner's diary is not a prospect call's diary: it only clashes with the
+     same client's other prospect calls */
+  const theirs = client ? (busy.data.meetings||[]).filter(x => mtIsClientCall(x) && mtHoldsTime(x) && String(x.id) !== String(id)
+      && String(x.client_id) === String(m.client_id)).map(x => {
+        const a = mtParseDate(x.starts_at); return a ? {from:a.getTime(), to:a.getTime()+mtMinutesOf(x,st)*60000, kind:'meeting', row:x} : null; }).filter(Boolean) : null;
+  const clash = (theirs || busy.data.taken||[]).find(t =>
     mtOverlap(startMs, startMs+minutes*60000, t.from, t.to) &&
     !(t.kind==='meeting' && String(t.row.id)===String(id)) &&
     !(own && t.kind==='block'));
@@ -638,56 +664,6 @@ async function mtBlocks(fromIso, toIso){
     if(fromIso) q = q.gt('ends_at', fromIso);
     return q.order('starts_at');
   }, []);
-}
-
-/* ===================== 7. REMINDERS ===================== */
-/* This finds the nudges and stamps them. It sends nothing — there is no mail
-   server here. Each meeting is found once: the stamp is part of the question,
-   so a stamped meeting never comes back. */
-
-/* The meetings needing a 24-hour or a 1-hour nudge, soonest first.
-   Each entry: {which:'24h'|'1h', meeting, when:{both zones}, minutesAway}. */
-async function mtDue(){
-  const got = await mtSettings(); if(!got.ok) return got;
-  const st = got.data;
-  const now = mtNow().getTime();
-  const nowIso = new Date(now).toISOString();
-  const in1h  = new Date(now + 3600000).toISOString();
-  const in24h = new Date(now + 24*3600000).toISOString();
-
-  const one = await mtRun(() => sb.from('meetings').select('*')
-    .eq('status','booked').is('reminded_1h_at', null)
-    .gte('starts_at', nowIso).lte('starts_at', in1h).order('starts_at'), []);
-  if(!one.ok) return one;
-  const day = await mtRun(() => sb.from('meetings').select('*')
-    .eq('status','booked').is('reminded_24h_at', null)
-    .gte('starts_at', nowIso).lte('starts_at', in24h).order('starts_at'), []);
-  if(!day.ok) return day;
-
-  const seen = {};
-  const out = [];
-  const add = (m, which) => {
-    if(!m || m.id==null) return;
-    const key = m.id+'|'+which;
-    if(seen[key]) return;
-    seen[key] = 1;
-    const d = mtParseDate(m.starts_at); if(!d) return;
-    out.push({which, meeting:m, when: mtBothZones(d, st), minutesAway: Math.round((d.getTime()-now)/60000)});
-  };
-  one.data.forEach(m => add(m,'1h'));
-  day.data.forEach(m => add(m,'24h'));
-  out.sort((a,b) => a.minutesAway - b.minutesAway || (a.which===b.which?0:a.which==='1h'?-1:1));
-  // TODO: the send hooks in here — walk this list, send each nudge, and call
-  // mtMarkReminded(entry.meeting.id, entry.which) only once the send succeeded.
-  return mtOk(out);
-}
-/* Stamp a nudge as sent. `which` is '24h' or '1h'. */
-async function mtMarkReminded(id, which){
-  const w = String(which||'').replace(/[^0-9a-z]/gi,'').toLowerCase();
-  const col = w==='24h'||w==='24' ? 'reminded_24h_at' : w==='1h'||w==='1' ? 'reminded_1h_at' : '';
-  if(!col) return mtErr('A reminder is either the 24-hour one or the 1-hour one.');
-  const patch = {}; patch[col] = mtNow().toISOString();
-  return mtRun(() => sb.from('meetings').update(patch).eq('id', id).select().single(), null);
 }
 
 /* ===================== 8. OUTCOMES — and whether a call counts ===================== */
@@ -1086,7 +1062,7 @@ async function mtNoShows(){
         : call
           ? (call.happened === false
               ? 'The booked sales call is marked as not delivered, so it does not count towards the month.'
-              : 'Careful: the booked sales call still says it happened. Mark the no-show again.')
+              : 'Careful: the booked sales call still says it happened. Open the call and change the answer.')
           : 'No booked sales call matched this time, so nothing was counted for it.'
     };
   });
@@ -1321,6 +1297,7 @@ function mtRenderCal(cal){
     + '<div class="seg mt-seg" role="group" aria-label="Week or month">'+seg('week','Week')+seg('month','Month')+'</div>'
     + '<div class="mt-tools"><button type="button" class="btn ghost" onclick="mtOpenFunnel()">Funnel</button>'
     + '<button type="button" class="btn ghost" onclick="mtOpenBlock()">Block time</button>'
+    + '<button type="button" class="btn ghost" onclick="mtOpenCallForm()">Add a booked call</button>'
     + '<button type="button" class="btn" onclick="mtOpenAdd()">Add meeting</button></div></div>';
   const need = cal.need > 0
     ? '<button type="button" class="mt-needline'+(only?' on':'')+'" aria-pressed="'+only+'" onclick="mtToggleNeed()"><span class="mt-needdot"></span>'
@@ -1358,7 +1335,7 @@ function mtRenderMeeting(data){
   const link = /^https:\/\//i.test(String(m.meet_link||'')) ? String(m.meet_link) : '';
   const plan = mtPlanKey(m.plan) || mtPlanKey(c && c.plan);
   const title = mtText(m.title), guest = mtText(m.guest_name), mail = mtText(m.guest_email);
-  const rem = [
+  const rem = String(m.kind)==='qualified' ? mtCallReminderItems(data.mails, st) : [
     ['24 hours before', m.reminded_24h_at],
     ['1 hour before',   m.reminded_1h_at]
   ].map(([lbl,at])=>{
@@ -1376,14 +1353,17 @@ function mtRenderMeeting(data){
   if(title) kv.unshift(['Title', esc(title)]);
   if(mail) kv.splice(title?2:1, 0, ['Email', MT_EMAIL_RE.test(mail) ? '<a href="mailto:'+esc(mail)+'">'+esc(mail)+'</a>' : esc(mail)]);
   if(m.notes) kv.push(['Notes','<span class="mt-note">'+esc(m.notes)+'</span>']);
-  if(String(m.kind)==='qualified'){
-    const call = data.call;
+  const qual = String(m.kind)==='qualified', call = qual ? (data.call || null) : null;
+  const started = !!d && d.getTime() <= mtNow().getTime();
+  const answer = mtCallState(call);
+  if(qual){
     /* The hint and the truth, never mixed up: the RSVP is drawn as a hint, and
        the money line says plainly when nobody has answered yet. */
     kv.push(['Their invitation', call && call.rsvp
       ? '<span class="pill '+esc((mtRsvpOf(call.rsvp)||{}).pill||'grey')+'">'+esc((mtRsvpOf(call.rsvp)||{}).word||String(call.rsvp))+'</span>'
         + ' <small class="mt-hint">'+esc(mtRsvpLine(call.rsvp))+'</small>'
       : esc('Nothing came back from the calendar for this one.')]);
+    const A = MT_ANSWER[answer] || MT_ANSWER.none;
     kv.push(['Did they show up?', !call
       ? esc('No booked sales call matched this time.')
       /* A cancelled call is not waiting for an answer and never will be: the
@@ -1391,44 +1371,74 @@ function mtRenderMeeting(data){
       : status === 'cancelled' && !call.verdict_at
         ? '<span class="pill grey">'+esc('Cancelled')+'</span> <small class="mt-hint">'
           + esc('It was called off, so there is nothing to answer.')+'</small>'
-      : !call.verdict_at
+      : answer === 'none' && !started
+        ? '<span class="pill grey">'+esc('Not yet')+'</span> <small class="mt-hint">'
+          + esc('You can answer once the call has started.')+'</small>'
+      : answer === 'none'
         ? '<span class="pill red">'+esc('Nobody has answered yet')+'</span> <small class="mt-hint">'
           + esc('Until somebody says, this call does not count towards the month.')+'</small>'
-        : call.happened
-          ? '<span class="pill green">'+esc('They turned up')+'</span>'
-          : '<span class="pill red">'+esc('No-show')+'</span>']);
+        : '<span class="pill '+esc(A.pill)+'">'+esc(A.word)+'</span>']);
     kv.push(['The money side', !call
       ? 'No booked sales call matched this time.'
+      : call.dispute_status === 'upheld' ? 'Not counted: a dispute on it was upheld.'
+      : call.dispute_status === 'raised' ? 'Under dispute: the client says it should not count. The month will not close until you answer.'
       : call.counts === true ? 'Counted as delivered for the month.'
       : status === 'cancelled' && !call.verdict_at ? 'Not counted: the call was cancelled.'
       : !call.verdict_at ? 'Not counted, because nobody has answered yet.'
+      : answer === 'not_dm' ? 'Not counted: they were not a decision-maker. It is not a no-show, and we owe the client another.'
       : call.happened && call.matched_icp === false ? 'Not counted: it did not match their profile.'
+      : answer === 'no_show' ? 'Not counted for the month. A no-show \u2014 we owe the client another.'
       : 'Not counted for the month.']);
+    if(data.month && data.month.locked_at)
+      kv.push(['Its month', esc('Month '+data.month.month_no+' is locked. A change of answer is recorded and raises a task for you; the month’s number and any refund do not move.')]);
   }
   const acts = [];
   let move = '';
-  if(status==='booked' || status==='requested'){
-    /* A booked sales call is the money, so it goes through call_verdict: one
-       rule, which also recounts the month. Any other kind of call keeps its own
-       simpler path. */
-    if(String(m.kind)==='qualified'){
-      acts.push('<button type="button" class="btn" onclick="mtVerdictClick('+mtJsArg(m.id)+",''"+',true)">They showed</button>');
-      acts.push('<button type="button" class="btn ghost" onclick="mtVerdictClick('+mtJsArg(m.id)+",''"+',false)">No-show</button>');
+  if(qual && call && status !== 'cancelled' && call.dispute_status !== 'upheld' && started){
+    /* A booked sales call is the money, so every answer goes through call_verdict:
+       one rule, owner only, which also recounts the month. The three answers are
+       drawn while nobody has answered; once somebody has, the other two stay,
+       as a change of answer that asks first. */
+    const ids = mtJsArg(m.id)+",''";
+    const btn = (to, cls) => '<button type="button" class="btn'+(cls?' '+cls:'')+'" onclick="'
+      + (answer === 'none' ? 'mtVerdictClick('+ids+','+MT_ANSWER[to].args+')' : 'mtChangeAnswer('+ids+','+mtJsArg(to)+')')+'">'+esc(MT_ANSWER[to].button)+'</button>';
+    if(answer === 'none'){
+      acts.push(btn('showed', ''), btn('not_dm', 'ghost'), btn('no_show', 'ghost'));
     } else {
+      acts.push('<span class="mt-hint mt-change">'+esc('Change the answer:')+'</span>');
+      ['showed','not_dm','no_show'].filter(k => k !== answer).forEach(k => acts.push(btn(k, 'ghost')));
+    }
+    if(call.dispute_status === 'raised'){
+      acts.push('<button type="button" class="btn" onclick="mtSettleClick('+mtJsArg(call.id)+','+mtJsArg(m.id)+",'upheld')"+'">'+esc('Uphold the dispute (stop counting it)')+'</button>');
+      acts.push('<button type="button" class="btn ghost" onclick="mtSettleClick('+mtJsArg(call.id)+','+mtJsArg(m.id)+",'rejected')"+'">'+esc('Reject it (it still counts)')+'</button>');
+    }
+  }
+  if(status==='booked' || status==='requested'){
+    if(!qual){
       acts.push('<button type="button" class="btn" onclick="mtHeldClick('+mtJsArg(m.id)+')">Call done</button>');
       acts.push('<button type="button" class="btn ghost" onclick="mtNoShowClick('+mtJsArg(m.id)+')">No-show</button>');
+    } else if(!call){
+      /* no money row behind it: the old two answers, through the meeting door */
+      acts.push('<button type="button" class="btn" onclick="mtVerdictClick('+mtJsArg(m.id)+",''"+',true)">They showed</button>');
+      acts.push('<button type="button" class="btn ghost" onclick="mtVerdictClick('+mtJsArg(m.id)+",''"+',false)">No-show</button>');
     }
+    if(mtLateOpen(m)) MT_LATE_MINUTES.forEach(n => acts.push('<button type="button" class="btn ghost mt-late" onclick="mtLateClick('+mtJsArg(m.id)+','+n+')">'+esc('Running '+n+' min late')+'</button>'));
     acts.push('<button type="button" class="btn ghost" onclick="mtCancelClick('+mtJsArg(m.id)+')">Cancel</button>');
     move = '<div class="mt-move"><div class="field"><label for="mtMoveTo">Move it to ('+esc(mtZoneName(st.owner_zone))+' time)</label>'
          + '<input id="mtMoveTo" type="datetime-local"></div>'
          + '<button type="button" class="btn ghost" onclick="mtMoveClick('+mtJsArg(m.id)+')">Move the call</button>'
          + '<div id="mtMoveErr" class="login-err"></div></div>';
   }
+  /* A missed kickoff or launch call is not a dead end any more: the database no
+     longer counts a no-show as "already booked" (build/calls.sql, sched_book). */
+  const missed = !qual && status === 'no_show' && String(m.kind) === 'onboarding'
+    ? '<p class="mt-none">'+esc('They missed it. Offer new times from their journey on the client’s page — a missed call no longer blocks a new booking.')+'</p>' : '';
   return '<div class="card mt-card mt-one">'
     + '<h3>'+esc(title || mtKindWord(m.kind))+'</h3>'
     + mtBigWhen(d, st, theirs)
     + '<dl class="mt-kv">'+kv.map(([k,v])=>'<dt>'+esc(k)+'</dt><dd>'+v+'</dd>').join('')+'</dl>'
-    + '<h4>Reminders</h4><ul class="mt-rem">'+rem+'</ul>'
+    + '<h4>'+(String(m.kind)==='qualified' ? 'Reminders to the prospect' : 'Reminders')+'</h4><ul class="mt-rem">'+rem+'</ul>'
+    + missed
     + (acts.length?'<div class="mt-acts">'+acts.join('')+'</div>':'')
     + move
     + '</div>';
@@ -1452,6 +1462,11 @@ function mtRenderBookingHead(d, st){
      once they are won it opens their client record */
   const client = d && d.client && d.client.id != null ? d.client : null;
   const won = !!client || String(b.status) === 'won';
+  /* A cancelled booking, a lost one, or one that was moved to a new time has no
+     call behind it any more. Its Meet room may still exist in Google, which is
+     exactly why it must not be offered: joining it would leave him waiting in a
+     room nobody is coming to while the real call happens in the new one. */
+  const gone = ['cancelled','lost'].includes(String(b.status)) || !!b.replaced_by;
   const kv = [
     ['Who', esc(b.name||'No name given')+(b.role?' · '+esc(b.role):'')],
     ['Company', client
@@ -1465,6 +1480,7 @@ function mtRenderBookingHead(d, st){
     + mtBigWhen(at, s, theirs, at && typeof plRel==='function' ? '<span>'+esc(plRel(at, mtNow()))+'</span>' : '')
     + '<dl class="mt-kv">'+kv.map(([k,v])=>'<dt>'+esc(k)+'</dt><dd>'+v+'</dd>').join('')+'</dl>'
     + (won ? ''
+      : gone ? '<p class="mt-none">'+(b.replaced_by ? 'This call was moved. The new time has its own link.' : 'This call is off, so there is nothing to join.')+'</p>'
       : link
         ? '<div class="mt-acts"><a class="btn" href="'+esc(link)+'" target="_blank" rel="noopener noreferrer">Join the call</a>'
           + '<button type="button" class="btn ghost" onclick="mtCopy('+mtJsArg(link)+')">Copy the link</button></div>'
@@ -2047,7 +2063,20 @@ async function mtLoadMeeting(id){
     const c = await mtRun(() => sb.from('clients').select('*').eq('id', m.client_id).maybeSingle(), null);
     if(c.ok) client = c.data;
   }
-  const data = {meeting:m, when: mtBothZones(m.starts_at, st), call, client, st};
+  let month = null, mails = null;
+  if(String(m.kind)==='qualified'){
+    /* the month the answer would move (locked or not), and what the prospect has
+       been sent — both are reads, neither is needed to draw the call */
+    const [mo, ml] = await Promise.all([
+      call && call.month_id != null
+        ? mtRun(() => sb.from('client_months').select('id,month_no,locked_at').eq('id', call.month_id).maybeSingle(), null)
+        : Promise.resolve(mtOk(null)),
+      mtCallMails(m.id),
+    ]);
+    if(mo.ok) month = mo.data;
+    if(ml.ok) mails = ml.data;
+  }
+  const data = {meeting:m, when: mtBothZones(m.starts_at, st), call, client, st, month, mails};
   mt.one = {id, data};
   mtPaint('mtOneHost', mtRenderMeeting(data));
   if(mt.open === 'meeting:'+id) mtShowPanel(mtPanelHTML(mtText(m.title) || mtWho(m, client),
@@ -2115,6 +2144,9 @@ async function mtNoShowClick(id){
 }
 async function mtCancelClick(id, reason){
   const why = reason != null ? reason : (typeof prompt==='function' ? prompt('A short reason, if you like') : '');
+  /* prompt() answers null when he presses the box's own Cancel. That means
+     "never mind", not "cancel the call with no reason". */
+  if(why === null) return mtErr('Left alone. The call is still on.');
   const r = await mtDo(() => mtCancel(id, why||''), 'Cancelled');
   if(r.ok) await mtAfterMeeting(id);
   return r;
@@ -2274,14 +2306,15 @@ function mtBellItems(bookings, meetings, now, st){
     if(String(b.source||'') === 'preview' || String(b.status||'') === 'cancelled') return;
     const who = mtText(b.company) || mtText(b.name) || 'Someone';
     const made = mtParseDate(b.created_at), when = mtParseDate(b.call_at);
-    if(made && t - made.getTime() >= 0 && t - made.getTime() < MT_NEW_MS)
+    if(made && t - made.getTime() >= 0 && t - made.getTime() < MT_NEW_MS && !b.replaced_by)
       fresh.push({key:'booking:'+b.id, ms:made.getTime(), kind:'new',
-        t:'New booking: '+who+', '+(when ? mtWhenIn(when, s.owner_zone) : 'no time picked'),
+        t:(b.replaces ? 'Call moved: ' : 'New booking: ')+who+', '+(when ? mtWhenIn(when, s.owner_zone) : 'no time picked'),
         s:'Booked on the website'+(typeof plRel === 'function' ? ' '+plRel(made, at) : '')+'.'});
     if(typeof plNeedsOutcome === 'function' && plNeedsOutcome(b, at))
       due.push({key:'booking:'+b.id, ms:when ? when.getTime() : 0, kind:'outcome',
         t:'How did the call with '+who+' go?',
-        s:(when ? mtWhenIn(when, s.owner_zone)+' — ' : '')+'mark it done, a no-show, won or lost.'});
+        s:(when ? mtWhenIn(when, s.owner_zone)+' — ' : '')+(typeof plOutcomeAsk === 'function'
+          ? plOutcomeAsk(b).replace(/^./, c => c.toLowerCase()) : 'mark it done, a no-show, won or lost.')});
   });
   (meetings||[]).forEach(m=>{
     if(!m || m.id == null || !mtMeetingNeedsOutcome(m, at)) return;
@@ -2306,7 +2339,11 @@ async function mtBellLoad(){
          it actually reads, not all 35 and all 21 — this runs on a timer, so
          every column is paid for again every minute. All three go together:
          none of them depends on another. */
-      const bkCols = 'id,name,company,status,call_at,created_at';
+      /* replaced_by and nurture: plIsOpen treats a moved booking as closed, and
+         plNeedsOutcome holds a no-show back while its follow-ups are still going
+         out. Without them the bell nags about calls that need nothing. replaces
+         lets a moved call announce itself as moved rather than as new. */
+      const bkCols = 'id,name,company,status,call_at,created_at,replaces,replaced_by,nurture';
       const msCols = 'id,client_id,kind,title,guest_name,status,starts_at';
       const [made, past, ms] = await Promise.all([
         mtRun(() => sb.from('discovery_bookings').select(bkCols).gte('created_at', dayAgo), []),
@@ -2357,6 +2394,7 @@ function mtBellOpen(key){
 function mtOnRender(view){
   if(view === 'calendar') mtStartRefresh(); else mtStopRefresh();
   mtListen();
+  mtWatchClientPage();
   return view === 'calendar';
 }
 function mtStartRefresh(){
@@ -2413,7 +2451,7 @@ function mtForget(){
   mtStopTimer(); mt.bell = []; mt.bellAt = 0; mt.bellBusy = null;
   mt.settings = null; mt.view = mtSavedView(); mt.viewRead = true; mt.day = null; mt.cal = null; mt.needOnly = false; mt.legend = false;
   mt.open = null; mt.want = null; mt.seq++; mt.one = null; mt.due = null;
-  mt.noshows = null; mt.err = ''; mt.now = null; mt.busy = false;
+  mt.noshows = null; mt.err = ''; mt.now = null; mt.busy = false; mt.cards = {};
 }
 
 /* ===================== 14. DID THEY SHOW UP? ===================== */
@@ -2481,11 +2519,11 @@ function mtNotReady(error){
 /* One tap. The database does the counting; this only reports what it said.
    Until 20261207_showup.sql is applied it falls back to the old write and says,
    plainly, that the month has not been recounted — it never pretends. */
-async function mtVerdict(meetingId, showed, note){
+async function mtVerdict(meetingId, showed, note, decisionMaker){
   if(meetingId==null || meetingId==='') return mtErr('Which call is this about?');
   if(typeof showed !== 'boolean') return mtErr('Say either that they showed up or that they did not.');
-  const r = await mtRun(() => sb.rpc('call_verdict_by_meeting', {
-    p_meeting: meetingId, p_showed: showed, p_note: mtText(note) || null}), null);
+  const r = await mtRun(() => sb.rpc('call_verdict_by_meeting', mtVerdictArgs({
+    p_meeting: meetingId, p_showed: showed, p_note: mtText(note) || null}, showed, decisionMaker)), null);
   if(r.ok){
     const d = r.data || {};
     if(d.ok === false) return mtOk({fell_back:false, said: mtText(d.error), counted:false, data:d});
@@ -2551,6 +2589,7 @@ function mtRenderAwaiting(data){
             /* Neither answer is the "right" one, so neither is the red button:
                a red "They showed" would quietly push the delivered count up. */
             + '<button type="button" class="btn ghost" onclick="mtVerdictClick('+mtJsArg(r.meeting_id || '')+','+mtJsArg(r.call_id)+',true)">They showed</button>'
+            + '<button type="button" class="btn ghost" onclick="mtVerdictClick('+mtJsArg(r.meeting_id || '')+','+mtJsArg(r.call_id)+',true,false)">Showed \u2014 not a decision-maker</button>'
             + '<button type="button" class="btn ghost" onclick="mtVerdictClick('+mtJsArg(r.meeting_id || '')+','+mtJsArg(r.call_id)+',false)">No-show</button>'
             + (r.meeting_id ? '<button type="button" class="mt-textbtn" onclick="mtOpenMeeting('+mtJsArg(r.meeting_id)+')">Open the call</button>' : '')
           + '</span>'
@@ -2583,13 +2622,14 @@ function mtAwaitingClearHTML(){
 function mtDueBandHTML(){ return mt.due ? mtRenderAwaiting(mt.due) : '' }
 
 /* ---- the buttons ---- */
-async function mtVerdictClick(meetingId, callId, showed){
-  const done = showed ? 'Marked: they turned up' : "Marked: they didn't turn up";
+async function mtVerdictClick(meetingId, callId, showed, decisionMaker){
+  const done = !showed ? "Marked: they didn't turn up"
+    : decisionMaker === false ? 'Marked: they turned up, but not a decision-maker' : 'Marked: they turned up';
   const r = await mtDo(async () => {
-    if(meetingId) return mtVerdict(meetingId, !!showed);
+    if(meetingId) return mtVerdict(meetingId, !!showed, null, decisionMaker);
     /* A booked sales call with no meeting behind it: answer the call itself. */
-    const direct = await mtRun(() => sb.rpc('call_verdict', {
-      p_call: callId, p_showed: !!showed, p_note: null}), null);
+    const direct = await mtRun(() => sb.rpc('call_verdict', mtVerdictArgs({
+      p_call: callId, p_showed: !!showed, p_note: null}, !!showed, decisionMaker)), null);
     if(!direct.ok && mtNotReady(direct.error)) return mtErr(MT_VERDICT_NOT_READY);
     if(!direct.ok) return direct;
     const d = direct.data || {};
@@ -2600,6 +2640,7 @@ async function mtVerdictClick(meetingId, callId, showed){
   if(r.ok) mtToldClients();
   if(r.ok && meetingId) await mtAfterMeeting(meetingId);
   else if(r.ok && mt.cal) await mtLoadCal(true);
+  if(r.ok) mtClientCardsStale();
   return r;
 }
 /* The sidebar badge for the show-up list, off what is already loaded. */
@@ -2607,4 +2648,362 @@ function mtDueCount(){
   const d = mt.due;
   if(!d || !Array.isArray(d.rows)) return '';
   return d.rows.length > 0 ? d.rows.length : '';
+}
+
+/* ===================== 15. A CLIENT'S BOOKED CALLS ===================== */
+/* The product itself: a call Aviance booked for a client, with one of their
+   prospects. Until this section existed nothing in the hub could record one, so
+   with the month-end engine running every month read 0 delivered and month one
+   raised a double refund.
+
+   Everything that touches the money goes through one database rule each
+   (build/calls.sql), never a table write from here:
+     qualified_call_book   the meeting AND its qualified_calls row, in the
+                           client's month, with the prospect's reminders queued
+                           in the client's name
+     qualified_call_move   the meeting, the money row, both months, the reminders
+     call_verdict          three answers, owner only, not before the start
+     meeting_running_late  "running N minutes late", to the guest only
+     call_dispute_settle   the owner's answer to "that one shouldn't count"
+
+   A client's call is on the CLIENT's calendar. It is drawn here so the owner
+   sees it, but it never takes his time (mtBusy) and never takes a slot off his
+   website (free_slots). */
+
+/* The four answers a booked call can have, and the button that gives each.
+   `args` is what follows the ids in mtVerdictClick(meeting, call, …). */
+const MT_ANSWER = {
+  none:    {word:'Nobody has answered yet',        pill:'red'},
+  showed:  {word:'They turned up',                 pill:'green', button:'They showed',                   args:'true'},
+  not_dm:  {word:'Turned up — not a decision-maker', pill:'amber', button:'Showed — not a decision-maker', args:'true,false'},
+  no_show: {word:'No-show',                        pill:'red',   button:'No-show',                       args:'false'}
+};
+const MT_LATE_MINUTES = [5, 10, 15];
+const MT_LATE_BEFORE_MIN = 60;      /* "running late" can be sent from an hour before… */
+const MT_LATE_AFTER_MIN = 20;       /* …until 20 minutes after the start (the database checks the same) */
+const MT_CALL_LENGTHS = [15, 30, 45, 60];
+/* The prospect's own zone: their reminders are written in it. US first, because
+   that is where the prospects are; the client's own zone is added to the list. */
+const MT_CALL_ZONES = ['America/New_York','America/Chicago','America/Denver','America/Phoenix','America/Los_Angeles',
+  'America/Anchorage','Pacific/Honolulu','America/Toronto','Europe/London','Australia/Sydney'];
+const MT_CALL_CARD_MS = 60000;      /* a client's card is read again after this long */
+
+function mtIsClientCall(m){ return !!m && String(m.kind) === 'qualified' }
+/* none | showed | not_dm | no_show, from a qualified_calls row. */
+function mtCallState(call){
+  if(!call || !call.verdict_at) return 'none';
+  if(call.happened !== true) return 'no_show';
+  if(call.matched_icp === false) return 'not_dm';
+  return 'showed';
+}
+/* The decision-maker answer is only ever sent when somebody gave it: "They
+   showed" from nobody-has-answered leaves the call's profile match alone. */
+function mtVerdictArgs(base, showed, decisionMaker){
+  const a = Object.assign({}, base);
+  if(showed && typeof decisionMaker === 'boolean') a.p_decision_maker = decisionMaker;
+  return a;
+}
+/* Can "running late" be sent for this call now? Kickoff and launch (onboarding)
+   and a client's prospect call, while it is booked, inside the window. */
+function mtLateOpen(m, now){
+  const d = mtParseDate(m && m.starts_at);
+  if(!d || ['onboarding','qualified'].indexOf(String(m.kind)) < 0 || String(m.status) !== 'booked') return false;
+  const t = (now || mtNow()).getTime();
+  return t >= d.getTime() - MT_LATE_BEFORE_MIN*60000 && t <= d.getTime() + MT_LATE_AFTER_MIN*60000;
+}
+
+/* ---- reads ---- */
+/* What the prospect has been sent about one call (mail_outbox is the team's to read). */
+async function mtCallMails(meetingId){
+  if(meetingId == null || meetingId === '') return mtOk([]);
+  return mtRun(() => sb.from('mail_outbox').select('kind,status,send_after,sent_at,last_error')
+    .eq('meeting_id', meetingId).order('send_after'), []);
+}
+/* The clients a call can be booked for: anyone not ended or lost. */
+async function mtCallClients(){
+  const r = await mtRun(() => sb.from('clients').select('id,company,stage,plan,ended_on').order('company'), []);
+  if(!r.ok) return r;
+  return mtOk((r.data||[]).filter(c => c && c.id != null && !c.ended_on && ['ended','lost'].indexOf(String(c.stage||'')) < 0));
+}
+/* The link their last call used: a client books into the same room every time. */
+async function mtLastCallLink(clientId){
+  if(clientId == null || clientId === '') return mtOk('');
+  const r = await mtRun(() => sb.from('meetings').select('meet_link,starts_at').eq('client_id', clientId)
+    .eq('kind', 'qualified').order('starts_at', {ascending:false}).limit(1), []);
+  if(!r.ok) return mtOk('');
+  const row = (r.data||[])[0];
+  return mtOk(row && /^https:\/\//i.test(String(row.meet_link||'')) ? String(row.meet_link) : '');
+}
+/* One client's booked calls, newest first, each with its meeting's status. A
+   cancelled one is left out: it was never going to count. */
+async function mtClientCalls(clientId){
+  if(clientId == null || clientId === '') return mtErr('Which client is this?');
+  const q = await mtRun(() => sb.from('qualified_calls').select('*').eq('client_id', clientId)
+    .order('booked_for', {ascending:false}).limit(200), []);
+  if(!q.ok) return q;
+  const rows = q.data || [];
+  const ids = rows.map(r => r.meeting_id).filter(x => x != null);
+  let ms = [];
+  if(ids.length){
+    const m = await mtRun(() => sb.from('meetings').select('id,status,starts_at,time_zone,minutes').in('id', ids), []);
+    if(m.ok) ms = m.data || [];
+  }
+  const byId = {}; ms.forEach(m => { byId[String(m.id)] = m });
+  return mtOk(rows.map(r => ({call:r, meeting: byId[String(r.meeting_id)] || null}))
+    .filter(x => !(x.meeting && String(x.meeting.status) === 'cancelled')));
+}
+
+/* ---- writes (each one database rule) ---- */
+const MT_CALLS_NOT_READY = 'The booked-calls update is not in the database yet, so nothing was saved. Apply build/calls.sql, then add it again.';
+/* A rule's answer: {ok:true,…} is success; anything else is said in words. */
+function mtRuleAnswer(r){
+  if(!r.ok) return mtNotReady(r.error) ? mtErr(MT_CALLS_NOT_READY) : r;
+  const d = r.data;
+  if(!d) return mtErr(MT_CALLS_NOT_READY);
+  if(d.ok === false) return mtErr(mtText(d.error) || 'That did not go through. Nothing was changed.');
+  return mtOk(d);
+}
+/* Add a booked call. o: {clientId, startsAt (ISO), name, email, company, minutes,
+   zone (the prospect's), link (the client's room), note}. Checked here first so
+   the owner gets the plain sentence without a round trip; the database checks it
+   all again. */
+async function mtBookCall(o){
+  const x = o && typeof o === 'object' ? o : {};
+  if(x.clientId == null || x.clientId === '') return mtErr('Pick the client this call is for.');
+  const name = mtText(x.name);
+  if(!name) return mtErr('Who is the call with? Add the prospect’s name.');
+  const d = mtParseDate(x.startsAt);
+  if(!d) return mtErr('Pick the day and the time of the call.');
+  const email = mtText(x.email).toLowerCase();
+  if(email && !MT_EMAIL_RE.test(email)) return mtErr('That email address does not look right. Check it, or leave it empty.');
+  const zone = mtText(x.zone);
+  if(zone && !mtZoneOk(zone)) return mtErr('That time zone is not one I know. Pick it from the list.');
+  const minutes = Math.round(Number(x.minutes == null || x.minutes === '' ? 30 : x.minutes));
+  if(!(minutes >= 15 && minutes <= 240)) return mtErr('A call is between 15 and 240 minutes.');
+  const link = mtText(x.link);
+  if(link && !/^https:\/\/[^\s"'<>]+$/i.test(link)) return mtErr('The meeting link must start with https://. Leave it empty if the invite carries it.');
+  const r = await mtRun(() => sb.rpc('qualified_call_book', {
+    p_client: x.clientId, p_starts: d.toISOString(), p_name: name, p_email: email || null,
+    p_company: mtText(x.company) || null, p_minutes: minutes, p_zone: zone || null,
+    p_link: link || null, p_note: mtText(x.note) || null}), null);
+  return mtRuleAnswer(r);
+}
+async function mtRunningLate(meetingId, minutes){
+  if(MT_LATE_MINUTES.indexOf(Number(minutes)) < 0) return mtErr('Pick 5, 10 or 15 minutes.');
+  return mtRuleAnswer(await mtRun(() => sb.rpc('meeting_running_late', {p_meeting: meetingId, p_minutes: Number(minutes)}), null));
+}
+async function mtSettleDispute(callId, outcome){
+  if(['upheld','rejected'].indexOf(String(outcome)) < 0) return mtErr('Uphold it or reject it.');
+  return mtRuleAnswer(await mtRun(() => sb.rpc('call_dispute_settle', {p_call: callId, p_outcome: String(outcome), p_note: null}), null));
+}
+
+/* ---- buttons ---- */
+/* Change an answer that is already in. It asks first, because on a locked month
+   it raises a task and on an open one it moves the month's number. */
+async function mtChangeAnswer(meetingId, callId, to){
+  const A = MT_ANSWER[String(to)];
+  if(!A || to === 'none') return mtErr('Pick one of the answers.');
+  const ask = 'Change this call to “' + A.word + '”? The month is counted again'
+    + (to === 'no_show' ? ', and the prospect is offered two new times.' : '.')
+    + ' If its month is already locked, the change is recorded and you get a task; the refund does not move.';
+  if(typeof confirm === 'function' && !confirm(ask)) return mtErr('Left as it was.');
+  return mtVerdictClick(meetingId, callId, to !== 'no_show', to === 'showed' ? true : to === 'not_dm' ? false : undefined);
+}
+async function mtLateClick(meetingId, minutes){
+  const r = await mtDo(() => mtRunningLate(meetingId, minutes), 'Sent');
+  if(r.ok && r.data && r.data.said && typeof toast === 'function') toast(r.data.said);
+  return r;
+}
+async function mtSettleClick(callId, meetingId, outcome){
+  const ask = outcome === 'upheld'
+    ? 'Uphold it? The call stops counting towards their month, and the client is told we owe them another.'
+    : 'Reject it? The call keeps counting, and the client is told it stands.';
+  if(typeof confirm === 'function' && !confirm(ask)) return mtErr('Left as it was.');
+  const r = await mtDo(() => mtSettleDispute(callId, outcome), 'Settled');
+  if(r.ok && r.data && r.data.said && typeof toast === 'function') toast(r.data.said);
+  if(r.ok){ mtClientCardsStale(); if(meetingId) await mtAfterMeeting(meetingId); }
+  return r;
+}
+
+/* ---- the form ---- */
+/* The time is typed in the PROSPECT's zone ("10am their time" is how a booking
+   is agreed); the owner's own time follows underneath as it is typed. */
+function mtCallDefaults(preset){
+  const p = preset || {}, st = mtSettingsNow();
+  const zone = mtZoneOk(p.zone) ? p.zone : st.us_zone;
+  const d = mtParseDate(p.startsAt) || new Date(Math.ceil((mtNow().getTime() + 864e5)/1800000)*1800000);
+  return {zone, date: mtDayKey(d, zone), time: mtHm(d, zone)};
+}
+function mtCallOwnerText(date, time, zone){
+  const st = mtSettingsNow(), z = mtZoneOk(zone) ? zone : st.us_zone, d = mtZoneToUtc(date, time, z);
+  return d ? 'That is '+mtWhenIn(d, st.owner_zone)+' for you.' : 'Pick a day and a time.';
+}
+function mtCallOwnerLine(){
+  const t = mtCallOwnerText(val('mtCallDate'), val('mtCallTime'), val('mtCallZone'));
+  try{ const e = document.getElementById('mtCallYou'); if(e) e.textContent = t }catch(x){}
+  return t;
+}
+/* data: {clients:[{id,company}], clientId?, link?, preset?}. Pure. */
+function mtRenderCallForm(data){
+  const x = data || {}, v = mtCallDefaults(x.preset);
+  const clients = Array.isArray(x.clients) ? x.clients : [];
+  const fixed = x.clientId != null && x.clientId !== '' ? clients.find(c => String(c.id) === String(x.clientId)) : null;
+  const zones = MT_CALL_ZONES.slice();
+  if(v.zone && zones.indexOf(v.zone) < 0) zones.unshift(v.zone);
+  const pick = fixed
+    ? '<input id="mtCallClient" type="hidden" value="'+esc(fixed.id)+'"><p class="mt-sum"><b>'+esc(fixed.company)+'</b></p>'
+    : '<div class="field"><label for="mtCallClient">Which client is it for?</label><select id="mtCallClient" onchange="mtCallClientPicked()">'
+      + '<option value="">Pick a client</option>'
+      + clients.map(c => '<option value="'+esc(c.id)+'">'+esc(c.company)+'</option>').join('')+'</select></div>';
+  return '<div class="modal-head"><div><h3>Add a booked call</h3><p>'+esc('A call we booked for a client with one of their prospects. It counts towards their month once you say they turned up.')+'</p></div></div>'
+    + '<div class="modal-body mt-add mt-callform">'
+    + (clients.length || fixed ? pick : '<p class="mt-none">'+esc(x.error || 'There is no client a call can be booked for yet.')+'</p>')
+    + '<div class="field row2"><div><label for="mtCallName">Prospect’s name</label><input id="mtCallName" type="text" maxlength="120" autocomplete="off" required></div>'
+    + '<div><label for="mtCallCompany">Their company</label><input id="mtCallCompany" type="text" maxlength="200" autocomplete="off"></div></div>'
+    + '<div class="field"><label for="mtCallEmail">Their email (for the reminders)</label><input id="mtCallEmail" type="email" maxlength="200" autocomplete="off"></div>'
+    + '<div class="mt-add-when"><div class="field"><label for="mtCallDate">Date (their time)</label><input id="mtCallDate" type="date" value="'+esc(v.date)+'" oninput="mtCallOwnerLine()" onchange="mtCallOwnerLine()"></div>'
+    + '<div class="field"><label for="mtCallTime">Time (their time)</label><input id="mtCallTime" type="time" step="300" value="'+esc(v.time)+'" oninput="mtCallOwnerLine()" onchange="mtCallOwnerLine()"></div>'
+    + '<div class="field"><label for="mtCallZone">Their time zone</label><select id="mtCallZone" onchange="mtCallOwnerLine()">'
+    + zones.map(z => '<option value="'+esc(z)+'"'+(z === v.zone ? ' selected' : '')+'>'+esc(mtZoneName(z))+'</option>').join('')+'</select></div></div>'
+    + '<p class="mt-hint" id="mtCallYou" aria-live="polite">'+esc(mtCallOwnerText(v.date, v.time, v.zone))+'</p>'
+    + '<div class="field row2"><div><label for="mtCallLen">Length</label><select id="mtCallLen">'
+    + MT_CALL_LENGTHS.map(n => '<option value="'+n+'"'+(n===30?' selected':'')+'>'+n+' minutes</option>').join('')+'</select></div>'
+    + '<div><label for="mtCallLink">The client’s meeting link (optional)</label><input id="mtCallLink" type="url" value="'+esc(x.link||'')+'" placeholder="https://…" autocomplete="off"></div></div>'
+    + '<div class="field"><label for="mtCallNote">Note (only you see it)</label><input id="mtCallNote" type="text" maxlength="500" autocomplete="off"></div>'
+    + '<p class="mt-none">'+esc('The prospect gets a reminder a day before (asking them to reply YES) and an hour before, signed by the client. It does not take any time off your own calendar.')+'</p>'
+    + '<div id="mtCallErr" class="login-err" role="alert"></div></div>'
+    + '<div class="modal-foot mt-acts"><button type="button" class="btn ghost" onclick="closeModal()">Close</button>'
+    + '<button type="button" class="btn" onclick="mtSubmitCall()">Add the call</button></div>';
+}
+async function mtOpenCallForm(clientId, preset){
+  const [cl, link] = await Promise.all([mtCallClients(), mtLastCallLink(clientId)]);
+  const html = mtRenderCallForm({clients: cl.ok ? cl.data : [], error: cl.ok ? '' : cl.error,
+    clientId, link: link.ok ? link.data : '', preset});
+  if(typeof openModal === 'function') openModal(html);
+  return html;
+}
+/* Picking a client fills in the room their last call used. */
+async function mtCallClientPicked(){
+  const id = val('mtCallClient');
+  const r = await mtLastCallLink(id);
+  try{ const e = document.getElementById('mtCallLink'); if(e && !e.value && r.ok && r.data) e.value = r.data }catch(x){}
+  return r;
+}
+async function mtSubmitCall(){
+  const zone = val('mtCallZone') || mtSettingsNow().us_zone;
+  const at = mtZoneToUtc(val('mtCallDate'), val('mtCallTime'), zone);
+  if(!at){ errEl('mtCallErr', 'Pick the day and the time first.'); return mtErr('Pick the day and the time first.'); }
+  const clientId = val('mtCallClient');
+  const len = val('mtCallLen');
+  const r = await mtDo(() => mtBookCall({clientId, startsAt: at.toISOString(), name: val('mtCallName'),
+    email: val('mtCallEmail'), company: val('mtCallCompany'), minutes: len === '' ? 30 : Number(len),
+    zone, link: val('mtCallLink'), note: val('mtCallNote')}), 'Booked call added');
+  if(!r.ok){ errEl('mtCallErr', r.error); return r; }
+  if(typeof toast === 'function'){ if(r.data.said) toast(r.data.said); if(r.data.warning) toast(r.data.warning); }
+  if(typeof closeModal === 'function') closeModal();
+  mtToldClients(); mtClientCardsStale();
+  if(mt.cal) await mtLoadCal(true);
+  await mtMountClient(clientId);
+  return r;
+}
+
+/* ---- the prospect's reminders, as the owner reads them ---- */
+const MT_MAIL_WORDS = {reminder_24h:'A day before (asks them to reply YES)', reminder_1h:'An hour before', other:'"We missed you" with two new times'};
+function mtCallReminderItems(mails, st){
+  const s = st || mtSettingsNow();
+  if(mails == null) return '<li>'+esc('What the prospect has been sent could not be read just now.')+'</li>';
+  const rows = (Array.isArray(mails) ? mails : []).filter(x => x && MT_MAIL_WORDS[String(x.kind)]);
+  if(!rows.length) return '<li>'+esc('None queued: it was booked too close to the call, or there is no email for them.')+'</li>';
+  return rows.map(x => {
+    const at = mtParseDate(x.status === 'sent' ? (x.sent_at || x.send_after) : x.send_after);
+    const when = at ? mtWhenIn(at, s.owner_zone) : '';
+    const said = x.status === 'sent' ? 'sent '+when
+      : x.status === 'cancelled' ? 'not sent — '+(mtText(x.last_error) || 'withdrawn')
+      : x.status === 'failed' ? 'did not go yet; it is tried again'
+      : 'goes '+when;
+    return '<li>'+esc(MT_MAIL_WORDS[String(x.kind)])+': '+esc(said)+'</li>';
+  }).join('');
+}
+
+/* ---- on the client's page ---- */
+/* clientbook.js leaves an empty #cbMeetings card on every client's page for this
+   file to fill ("Do not write these here"). It draws that page again whenever it
+   re-reads, so the card is filled the moment an empty one appears — watched from
+   the shell's render hook, never at load time — and drawn at once from what was
+   last read for that client. */
+function mtCallLine(x, st){
+  const c = x.call || {}, m = x.meeting || null;
+  const d = mtParseDate(c.booked_for);
+  const zone = m && mtZoneOk(m.time_zone) ? m.time_zone : st.us_zone;
+  const ans = mtCallState(c);
+  const soon = !!d && d.getTime() > mtNow().getTime();
+  const stamp = c.dispute_status === 'raised' ? ['amber', 'Under dispute']
+    : c.dispute_status === 'upheld' ? ['grey', 'Disputed — does not count']
+    : soon ? ['blue', 'Coming up']
+    : ans === 'none' ? ['red', 'Waiting for an answer']
+    : ans === 'showed' ? (c.counts === true ? ['green', 'Counted'] : ['grey', 'Turned up — does not count'])
+    : ans === 'not_dm' ? ['amber', 'Not a decision-maker — we owe another']
+    : ['red', 'No-show — we owe another'];
+  const who = mtText(c.prospect_name) || 'A prospect', co = mtText(c.prospect_company);
+  const open = c.meeting_id != null ? ' onclick="mtOpenMeeting('+mtJsArg(c.meeting_id)+')"' : '';
+  return '<li><button type="button" class="mt-row"'+open+(open ? '' : ' disabled')+'>'
+    + '<span class="mt-row-main"><b>'+esc(who + (co ? ', ' + co : ''))+'</b>'
+    + '<small>'+esc(d ? mtWhenIn(d, st.owner_zone) + (zone !== st.owner_zone ? ' · ' + mtTime(d, zone) + ' their time' : '') : 'No time')+'</small></span>'
+    + '<span class="pill '+esc(stamp[0])+'">'+esc(stamp[1])+'</span></button></li>';
+}
+/* data: {clientId, rows:[{call, meeting}], st, error}. Pure. */
+function mtRenderClientCalls(data){
+  const x = data || {}, st = x.st || mtSettingsNow();
+  const rows = Array.isArray(x.rows) ? x.rows : [];
+  const add = '<button type="button" class="btn" onclick="mtOpenCallForm('+mtJsArg(x.clientId)+')">Add a booked call</button>';
+  const head = '<div class="mt-cc-head"><h3>'+esc('Booked sales calls')+'</h3>'+add+'</div>';
+  if(x.error) return head + '<p class="mt-err" role="alert">'+esc(x.error)+'</p>';
+  if(!rows.length) return head + '<p class="mt-none">'+esc('No booked calls yet. Add each one the moment a prospect books, so their month counts it.')+'</p>';
+  const now = mtNow().getTime();
+  const soon = rows.filter(r => { const d = mtParseDate(r.call && r.call.booked_for); return d && d.getTime() > now })
+    .sort((a, b) => Date.parse(a.call.booked_for) - Date.parse(b.call.booked_for));
+  const been = rows.filter(r => soon.indexOf(r) < 0);
+  const wait = been.filter(r => mtCallState(r.call) === 'none').length;
+  return head
+    + (wait ? '<p class="mt-sum">'+esc(wait === 1 ? 'One call is waiting for you to say whether they turned up.' : wait + ' calls are waiting for you to say whether they turned up.')+'</p>' : '')
+    + (soon.length ? '<h4>'+esc('Coming up')+'</h4><ul class="mt-list mt-cc">'+soon.map(r => mtCallLine(r, st)).join('')+'</ul>' : '')
+    + (been.length ? '<h4>'+esc('Been and gone')+'</h4><ul class="mt-list mt-cc">'+been.map(r => mtCallLine(r, st)).join('')+'</ul>' : '');
+}
+function mtClientCardsStale(){ mt.cards = {}; return true }
+async function mtMountClient(clientId, el){
+  if(clientId == null || clientId === '') return mtErr('Which client is this?');
+  const box = el || (typeof document !== 'undefined' && document.getElementById ? document.getElementById('cbMeetings') : null);
+  if(!box || (box.getAttribute && String(box.getAttribute('data-cb-client')) !== String(clientId))) return mtOk(null);
+  mt.cards = mt.cards || {};
+  const held = mt.cards[String(clientId)];
+  if(held && held.html) box.innerHTML = held.html;
+  if(held && Date.now() - held.at < MT_CALL_CARD_MS) return mtOk(held);
+  const got = await mtSettings();
+  const r = await mtClientCalls(clientId);
+  const html = mtRenderClientCalls({clientId, rows: r.ok ? r.data : [], error: r.ok ? '' : r.error, st: got.ok ? got.data : mtSettingsNow()});
+  mt.cards[String(clientId)] = {at: Date.now(), html};
+  const now = typeof document !== 'undefined' && document.getElementById ? document.getElementById('cbMeetings') : box;
+  if(now && (!now.getAttribute || String(now.getAttribute('data-cb-client')) === String(clientId))) now.innerHTML = html;
+  return r.ok ? mtOk(mt.cards[String(clientId)]) : r;
+}
+function mtFillClientSlot(){
+  try{
+    const el = document.getElementById('cbMeetings');
+    if(!el || el.firstChild || !el.getAttribute) return false;
+    const id = el.getAttribute('data-cb-client');
+    if(id) mtMountClient(id, el);
+    return !!id;
+  }catch(e){ return false }
+}
+function mtWatchClientPage(){
+  mtFillClientSlot();
+  if(mt.watching) return true;
+  try{
+    if(typeof MutationObserver !== 'function' || typeof document === 'undefined') return false;
+    const root = document.getElementById('content') || document.body;
+    if(!root) return false;
+    mt.watching = new MutationObserver(() => { mtFillClientSlot() });
+    mt.watching.observe(root, {childList:true, subtree:true});
+    return true;
+  }catch(e){ mt.watching = null; return false }
 }

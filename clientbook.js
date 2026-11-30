@@ -771,6 +771,7 @@ function cbRenderFacts(r, x){
     '<div class="cb-mover-btns cb-facts-acts">' +
       '<button class="btn" onclick="cbMessage(' + cbAttr(r.id) + ')">Message them</button>' +
       '<button class="btn ghost" onclick="cbOpenOnboarding(' + cbAttr(r.id) + ')">Onboarding checklist</button>' +
+      '<button class="btn ghost" onclick="cbOpenFix(' + cbAttr(r.id) + ')">Fix their details</button>' +
     '</div>' +
   '</section>';
 }
@@ -1375,6 +1376,22 @@ async function cbDoMove(clientId, toStage){
 }
 async function cbDoMoveOnce(clientId, toStage){
   cbShowErr('cbMoveErr', '');
+  /* Two moves cannot be undone by moving back. Ending locks every finished
+     month and raises any refund the guarantee owes, for good. Live starts the
+     guarantee clock, and from the stage mover it would do it with no month
+     one behind it — the journey's own Live step is what opens month one. So
+     the first asks once, out loud, and the second is sent where it belongs. */
+  const one = (cb.one && cb.one[clientId]) || {};
+  const who = cbTrim((one.client || one).company) || 'this client';
+  if (toStage === 'ended' && typeof confirm === 'function' &&
+      !confirm('End ' + who + '? Every finished month locks, and any refund they are owed is raised. This cannot be undone.')) {
+    return cbErr('Left alone.');
+  }
+  if (toStage === 'live') {
+    const r = cbErr('Start them from their journey instead: Mark the Live step done there. That opens month one and starts the guarantee; moving the stage here would not.');
+    cbShowErr('cbMoveErr', r.error);
+    return r;
+  }
   const r = await cbMoveStage(clientId, toStage, cbField('cbMoveNote'));
   if (!r.ok) { cbShowErr('cbMoveErr', r.error); return r; }
   if (r.data && r.data.ending) {
@@ -1388,6 +1405,43 @@ async function cbDoMoveOnce(clientId, toStage){
   delete cb.one[clientId];
   cb.clients = null; cb.tried = false;
   await cbLoadOne(clientId, true);
+  cbPaint();
+  return r;
+}
+
+/* Fix a client's name or email. A typo in the address meant the agreement, the
+   invoice and the welcome all went to nobody, and nothing could correct it. The
+   database changes the client and their main contact together and keeps a line
+   in their history of what it was before. */
+function cbOpenFix(clientId){
+  const one = (cb.one && cb.one[clientId]) || {};
+  const c = one.client || {};
+  const html = '<div class="cb-add"><h3>Fix their details</h3>' +
+    '<p class="cb-dim">Every email from here on goes to the address you put here. The old one is kept in their history.</p>' +
+    '<input type="hidden" id="cbFixId" value="' + cbE(clientId || '') + '">' +
+    '<label class="cb-lab" for="cbFixCo">Company</label><input id="cbFixCo" class="cb-in" type="text" maxlength="200" value="' + cbE(c.company || '') + '">' +
+    '<label class="cb-lab" for="cbFixName">Who we talk to</label><input id="cbFixName" class="cb-in" type="text" maxlength="200" value="' + cbE(c.contact_name || '') + '">' +
+    '<label class="cb-lab" for="cbFixEmail">Their email</label><input id="cbFixEmail" class="cb-in" type="email" maxlength="200" value="' + cbE(c.contact_email || '') + '">' +
+    '<div class="cb-err" id="cbFixErr" role="alert"></div>' +
+    '<div class="cb-mover-btns"><button class="btn" onclick="cbSaveFix()">Save</button>' +
+    '<button class="btn ghost" onclick="closeModal()">Cancel</button></div></div>';
+  if (typeof openModal === 'function') openModal(html);
+  return html;
+}
+function cbSaveFix(){ return coreOnce('cb:fix', cbSaveFixOnce); }
+async function cbSaveFixOnce(){
+  cbShowErr('cbFixErr', '');
+  const id = cbField('cbFixId'), email = cbField('cbFixEmail'), company = cbField('cbFixCo');
+  if (!company) { cbShowErr('cbFixErr', 'The company needs a name.'); return cbErr('The company needs a name.'); }
+  if (!cbIsEmail(email)) { cbShowErr('cbFixErr', 'That email address does not look right.'); return cbErr('That email address does not look right.'); }
+  const r = await cbRun(() => sb.rpc('client_fix_contact', {
+    p_client: id, p_company: company, p_name: cbField('cbFixName'), p_email: email}));
+  if (!r.ok) { cbShowErr('cbFixErr', r.error); return r; }
+  if (typeof closeModal === 'function') closeModal();
+  cbSay('Saved. Everything from now on goes to ' + email + '.');
+  delete cb.one[id];
+  cb.clients = null; cb.tried = false;
+  await cbLoadOne(id, true);
   cbPaint();
   return r;
 }
@@ -1414,7 +1468,12 @@ async function cbOpenAdd(bookingId){
   if (typeof openModal === 'function') openModal(html);
   return html;
 }
-async function cbSaveAdd(){
+/* One press, one client. "Add them" reads the plans and the booking before it
+   writes, so a double click had time to make the same company twice — two rows
+   in the book, and later two invoices for one client. coreOnce hands a second
+   press the first press's answer. */
+function cbSaveAdd(){ return coreOnce('cb:add', cbSaveAddOnce); }
+async function cbSaveAddOnce(){
   cbShowErr('cbAddErr', '');
   const r = await cbAddClient({
     bookingId: cbField('cbAddBooking'), company: cbField('cbAddCo'),
