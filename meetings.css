@@ -277,6 +277,15 @@ body.dark,:root[data-theme="dark"]{
 .mt-textbtn{background:none;border:0;padding:0;min-height:44px;color:var(--text);font:inherit;
   font-size:var(--fs-small);text-decoration:underline;cursor:pointer}
 
+/* ── a client's booked calls: the card on their page, and the answers ───── */
+.mt-cc-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:0 0 10px}
+.mt-cc-head h3{margin:0}
+.mt-cc .mt-row{align-items:center}
+.mt-cc .mt-row .pill{margin-left:auto;flex:none}
+.mt-cc .mt-row[disabled]{cursor:default}
+.mt-change{align-self:center;margin-right:4px}
+.mt-callform .mt-hint{margin:-4px 0 10px}
+
 /* ── the phone: dots in the month with the picked day underneath, and the
       week as one day at a time. Nothing scrolls sideways. ─────────────────── */
 @media (max-width:699px){

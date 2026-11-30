@@ -71,22 +71,34 @@ grant  execute on function public.calendar_feed_replace() to authenticated;
 
 -- Everything the feed shows, in one place, so the edge function stays a
 -- formatter and the decisions about WHAT goes in a calendar live here.
---   call      a booked sales call, with whoever it is with
+--   call      a booked sales call, with whoever it is with, and every discovery
+--             call booked on the website (discovery_bookings), with its Meet link
 --   block     time you have marked busy
 --   month     the day a client's month ends, and whether it is on track
 --   invoice   the day an invoice is due
 --   task      anything with a due date that is not done
 create or replace view public.v_calendar_feed as
+  -- A client's prospect call (kind 'qualified') is on the CLIENT's calendar, run
+  -- by the client. It is in this feed so he can see the day, but as 'client_call':
+  -- no alarm, and shown as free time, so his phone never tells him he is busy
+  -- for a call he is not on. The stored kind 'onboarding' is the call people
+  -- now know as the Launch call, so that is what it is called here too.
   select 'call-' || m.id::text                        as uid,
-         'call'                                       as kind,
+         case when m.kind = 'qualified' then 'client_call' else 'call' end as kind,
          m.starts_at                                  as starts_at,
          m.starts_at + make_interval(mins => coalesce(m.minutes, 30)) as ends_at,
          false                                        as all_day,
-         coalesce(nullif(btrim(m.title), ''),
-           initcap(coalesce(m.kind, 'call')) || ' call'
-           || coalesce(' — ' , ' - ')
-           || coalesce(nullif(btrim(c.company), ''), nullif(btrim(m.guest_name), ''), 'a guest')
-         )                                            as summary,
+         case
+           when m.kind = 'qualified' then
+             coalesce(nullif(btrim(c.company), ''), 'A client') || ' - call with '
+             || coalesce(nullif(btrim(m.guest_name), ''), 'a prospect')
+           else coalesce(nullif(btrim(m.title), ''),
+             case m.kind when 'kickoff' then 'Kickoff call'
+                         when 'onboarding' then 'Launch call'
+                         else initcap(coalesce(m.kind, 'call')) || ' call' end
+             || ' - '
+             || coalesce(nullif(btrim(c.company), ''), nullif(btrim(m.guest_name), ''), 'a guest'))
+         end                                          as summary,
          concat_ws(E'\n',
            nullif(btrim(coalesce(c.company, m.guest_name, '')), ''),
            nullif(btrim(coalesce(c.contact_email, m.guest_email, '')), ''),
@@ -98,6 +110,32 @@ create or replace view public.v_calendar_feed as
     left join public.clients c on c.id = m.client_id
    where coalesce(m.status, 'booked') not in ('cancelled', 'canceled')
      and m.starts_at > now() - interval '60 days'
+
+  -- A discovery call booked on the website. Kind 'call', so the feed gives it the same
+  -- 10-minute alarm as every other call, and the Meet link is the event's link. A cancelled
+  -- one (moved, booked again, or cancelled) is left out; so is a lost one still to come,
+  -- because that call is not going to happen. A lost or no-show call in the past stays, as
+  -- the record of what was on the day.
+  union all
+  select 'discovery-' || d.id::text, 'call',
+         d.call_at,
+         d.call_at + make_interval(mins => coalesce(d.minutes, 30)),
+         false,
+         'Discovery call - ' || coalesce(nullif(btrim(d.company), ''), nullif(btrim(d.name), ''), 'a prospect'),
+         concat_ws(E'\n',
+           nullif(btrim(coalesce(d.name, '') || coalesce(', ' || nullif(btrim(d.role), ''), '')), ''),
+           nullif(btrim(d.email), ''),
+           case when nullif(btrim(d.phone), '') is not null then 'Phone: ' || btrim(d.phone) end,
+           case when d.plan is not null then 'Plan they picked: ' || initcap(d.plan) end,
+           case when nullif(btrim(d.timezone), '') is not null then 'Their time zone: ' || btrim(d.timezone) end,
+           case d.status when 'no_show' then 'They did not come.' when 'held' then 'Call done.'
+                         when 'won' then 'Won.' when 'lost' then 'Lost.' end),
+         nullif(btrim(d.meet_link), ''),
+         d.created_at
+    from public.discovery_bookings d
+   where d.status not in ('cancelled', 'canceled')
+     and not (d.status = 'lost' and d.call_at > now())
+     and d.call_at > now() - interval '60 days'
 
   union all
   select 'block-' || b.id::text, 'block',
@@ -147,7 +185,7 @@ create or replace view public.v_calendar_feed as
      and t.due_on > current_date - 60;
 
 comment on view public.v_calendar_feed is
-  'Everything that belongs in a calendar: calls, busy time, month deadlines, invoices due, tasks due. Sixty days back, everything forward.';
+  'Everything that belongs in a calendar: calls (meetings and website discovery calls), busy time, month deadlines, invoices due, tasks due. Sixty days back, everything forward.';
 
 -- ── proof ───────────────────────────────────────────────────────────────────
 select 'calendar_feeds' as part, count(*) from information_schema.tables

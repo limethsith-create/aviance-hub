@@ -172,7 +172,7 @@ test('the standing line is the first thing, and it says the number and the days'
   assert.equal(n.state, 'ontrack');
   assert.equal(n.daysLeft, 19);
   const h = pctStandingHtml(n);
-  assert.match(text(h), /7 of 10 booked calls/);
+  assert.match(text(h), /7 of 10 calls that counted/);
   assert.match(text(h), /19 days left/);
   assert.match(text(h), /On track/);
   assert.match(text(h), /Month 1 · Dec 10–Jan 8/);
@@ -307,7 +307,8 @@ test('the campaign tab with no data at all explains what is coming and when', ()
 
 const callRows = (clientId='c1') => ({client_id: clientId, calls: [
   {id:'1', client_id: clientId, who:'Marcus Hale', company:'Keystone Freight', title:'VP Operations', booked_for:'2026-12-11T16:00:00Z', happened:true, matched_icp:true, counts:true},
-  {id:'2', client_id: clientId, who:'Peter Osei', company:'Northline', title:'COO', booked_for:'2026-12-15T17:00:00Z', happened:false, matched_icp:true, counts:true},
+  /* answered: a no-show is only a no-show once somebody has said so (verdict_at) */
+  {id:'2', client_id: clientId, who:'Peter Osei', company:'Northline', title:'COO', booked_for:'2026-12-15T17:00:00Z', happened:false, matched_icp:true, counts:false, verdict_at:'2026-12-15T19:00:00Z'},
   {id:'3', client_id: clientId, who:'Yvonne Clarke', company:'Harbourline', title:'Operations Lead', booked_for:'2026-12-29T16:00:00Z', happened:null, matched_icp:true, counts:true},
 ]});
 
@@ -322,8 +323,9 @@ test('the calls tab: who, what company, when, and whether they turned up', () =>
   const t = text(h);
   assert.match(t, /Marcus Hale/);
   assert.match(t, /VP Operations · Keystone Freight/);
-  assert.match(t, /Turned up/);
-  assert.match(t, /No show/);
+  assert.match(t, /Counted/);
+  assert.match(t, /No-show/);
+  assert.match(t, /Didn’t count — we owe you another\./, 'a no-show is told in the words the client is owed');
   assert.match(t, /Booked/);
   assert.match(t, /Coming up/);
 });
@@ -454,7 +456,7 @@ test('once month one is running the launch plan steps aside for the standing lin
   const running = month({starts_on: iso(from), ends_on: iso(to)});   /* a month that contains today */
   await pctMount({rpc: async (n) => ({ok:true, error:'', data: n === 'portal_journey' ? live : n === 'portal_month' ? running : null})});
   assert.equal(boxes.pcTracker.innerHTML, '', 'two countdowns on one screen is one too many');
-  assert.match(boxes.pcStanding.innerHTML, /booked calls/);
+  assert.match(boxes.pcStanding.innerHTML, /calls that counted/);
 });
 
 /* ───────────── the shell portal.html puts around all this ───────────── */

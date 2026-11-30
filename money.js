@@ -19,9 +19,14 @@
         be a row nobody can close.
 
    And a third block that is not a question but an alarm: does it add up —
-   a client we are promising back more than they ever paid, a locked month whose
-   refund row never got written, and a 3-month term whose next term nobody has
-   decided about.
+   a client we are promising back more than they ever paid, and a locked month
+   whose refund row never got written.
+
+   Two presses here move money or send email, so each asks once, plainly, with
+   the figure: Mark paid (it can send the welcome email) and Part paid (it can
+   settle the invoice). A Mark paid pressed by mistake can be undone from the
+   "Just marked paid" list while nothing downstream has gone — the database
+   decides that, and says why when it cannot.
 
    NO MONEY RULE LIVES HERE. Every figure comes from the database through
    finance.js (fnOwed, fnRefundsForScreen, fnMoneyBack, fnMarkRefundPaid).
@@ -101,7 +106,7 @@ function moTotalsHtml(o){
 function moOwedRowHtml(r){
   const btns = [];
   if (r.unsent && moHas('fnMarkInvoiceSent')) btns.push(`<button type="button" class="btn" onclick="moSendGo(${moAttr(r.id)})">Mark sent</button>`);
-  if (moHas('fnMarkInvoicePaid')) btns.push(`<button type="button" class="btn ghost" onclick="moPaidGo(${moAttr(r.id)})">Mark paid</button>`);
+  if (moHas('fnMarkInvoicePaid')) btns.push(`<button type="button" class="btn ghost" onclick="moPaidGo(${moAttr(r.id)})">Mark paid…</button>`);
   /* Money arrives in pieces more often than anyone plans for. "Part paid" is
      not a status, it is a number: how much has come in. The invoice settles
      itself the moment that number reaches the total. */
@@ -114,16 +119,31 @@ function moOwedRowHtml(r){
     : late === 0 ? 'due today' : 'due in ' + (-late) + (late === -1 ? ' day' : ' days');
   return `<li class="mo-row">
     <span class="mo-who"><b>${moEsc(r.company || 'A client')}</b><span class="mo-sub">${moEsc(r.number || '')}</span></span>
-    <span class="mo-amt fig">${moEsc(moUsd(r.amount))}${part ? `<span class="mo-sub">${moEsc(part)}</span>` : ''}</span>
+    <span class="mo-amt fig">${moEsc(moUsd(r.amount))}${part ? `<span class="mo-sub">${moEsc(part)}</span>` : ''}${moNum(r.credit_applied) > 0 ? `<span class="mo-sub">${moEsc('free month: ' + moUsd(r.credit_applied) + ' off')}</span>` : ''}</span>
     <span class="mo-when">${moEsc(word)}${r.due_on ? `<span class="mo-sub">due ${moEsc(String(r.due_on).slice(0,10))}</span>` : ''}</span>
     <span class="mo-acts">${btns.join('')}</span></li>`;
+}
+
+/* Paid in the last two days, each with an Undo. The database refuses an undo
+   once the welcome email has gone, the month it pays for has closed, or the
+   client has started — and says which — so the button is offered and the
+   answer is the database's. */
+function moRecentHtml(o){
+  const rows = (o && o.recent) || [];
+  if (!rows.length) return '';
+  return `<div class="mo-band mo-grey"><div class="mo-band-head"><h4>Just marked paid</h4><span class="count">${rows.length}</span></div>
+    <ul class="mo-list">${rows.map(r => `<li class="mo-row">
+      <span class="mo-who"><b>${moEsc(r.company || 'A client')}</b><span class="mo-sub">${moEsc(r.number || '')}</span></span>
+      <span class="mo-amt fig">${moEsc(moUsd(r.amount))}</span>
+      <span class="mo-when">paid${r.paid_via ? ' by ' + moEsc(r.paid_via) : ''}<span class="mo-sub">${moEsc(String(r.paid_at || '').slice(0, 10))}</span></span>
+      <span class="mo-acts"><button type="button" class="btn ghost" onclick="moUndoGo(${moAttr(r.id)})">Undo paid…</button></span></li>`).join('')}</ul></div>`;
 }
 
 function moOwedHtml(){
   if (!mo.owed) return mo.loading ? `<p class="muted">Reading the invoices…</p>` : `<p class="muted">The invoices could not be read.</p>`;
   const o = mo.owed;
-  if (!o.bands.length) return `${moTotalsHtml(o)}<p class="muted">Nothing is owed to us. Every invoice raised has been paid.</p>`;
-  return moTotalsHtml(o) + o.bands.map(b => `<div class="mo-band mo-${moEsc(b.tone)}">
+  if (!o.bands.length) return `${moTotalsHtml(o)}<p class="muted">Nothing is owed to us. Every invoice raised has been paid.</p>${moRecentHtml(o)}`;
+  return moTotalsHtml(o) + moRecentHtml(o) + o.bands.map(b => `<div class="mo-band mo-${moEsc(b.tone)}">
     <div class="mo-band-head"><h4>${moEsc(b.label)}</h4><span class="fig">${moEsc(moUsd(b.total))}</span><span class="count">${b.rows.length}</span></div>
     <ul class="mo-list">${b.rows.map(moOwedRowHtml).join('')}</ul></div>`).join('');
 }
@@ -277,11 +297,29 @@ function moSendGo(invoiceId){
     return r;
   });
 }
+/* The invoice as this screen read it, for the words of a question. */
+function moFindInvoice(id){
+  const o = mo.owed;
+  const all = o ? [].concat(...(o.bands || []).map(b => b.rows || []), o.recent || []) : [];
+  return all.find(r => String(r.id) === String(id)) || null;
+}
+/* Asked once, plainly. A first invoice sends the client their welcome email
+   and portal invite (in 10 minutes, so Undo can still stop it); any invoice
+   tells the month-end engine the month was paid for. Pure: -> the question. */
+function moPaidQuestion(r){
+  const x = r || {};
+  const what = (x.number ? x.number + ' ' : 'This invoice ') + '(' + moUsd(moHas('fnStillDue') ? (fnStillDue(x) || x.amount) : x.amount) + (x.company ? ', ' + x.company : '') + ')';
+  return 'Mark ' + what + ' paid?'
+    + (x.is_first ? ' This sends ' + (x.company || 'them') + ' their welcome email and their way in to the portal.' : '')
+    + ' Only do this once the money is in the account.';
+}
 function moPaidGo(invoiceId){
   return moOnce('paid:' + invoiceId, async () => {
     if (!moHas('fnMarkInvoicePaid')) return moSay(MO_NOT_LOADED);
+    if (typeof confirm === 'function' && !confirm(moPaidQuestion(moFindInvoice(invoiceId)))) return moSay('Left alone.');
     const r = await fnMarkInvoicePaid(invoiceId, 'bank transfer');
-    moSay(r.ok ? (moHas('fnPaidWords') ? fnPaidWords(r.data) : 'Marked paid.') : r.error);
+    moSay(r.ok ? (moHas('fnPaidWords') ? fnPaidWords(r.data) : 'Marked paid.')
+      + (r.data && r.data.welcome_sent === true ? ' It goes in 10 minutes: Undo paid, below, stops it until then.' : '') : r.error);
     if (r.ok) moChanged();
     await moReload();
     return r;
@@ -294,15 +332,44 @@ function moPaidGo(invoiceId){
 function moPartGo(invoiceId){
   return moOnce('part:' + invoiceId, async () => {
     if (!moHas('fnRecordPayment')) return moSay(MO_NOT_LOADED);
+    const inv = moFindInvoice(invoiceId) || {};
+    const due = moHas('fnStillDue') ? fnStillDue(inv) : moNum(inv.amount);
     const typed = typeof prompt === 'function'
-      ? prompt('How much arrived? Dollars, numbers only.') : null;
+      ? prompt('How much arrived?' + (due ? ' ' + moUsd(due) + ' is still due.' : '') + ' Whole dollars, like 2000 or 2,000.') : null;
     if (typed == null || String(typed).trim() === '') return moSay('Left alone.');
-    const amount = Number(String(typed).replace(/[^0-9.]/g, ''));
+    /* one reader for typed money: "2.000" is $2,000, "1,999.50" is refused (cents) */
+    const p = moHas('fnParseDollars') ? fnParseDollars(typed) : {ok: false, error: MO_NOT_LOADED};
+    if (!p.ok) return moSay(p.error);
+    const amount = p.amount;
+    if (due && amount > due) return moSay('That is more than is still due (' + moUsd(due) + '). Nothing was recorded.');
+    const settles = due && amount === due;
+    if (typeof confirm === 'function' && !confirm('Record ' + moUsd(amount) + ' received' + (inv.number ? ' against ' + inv.number : '') + '? '
+        + (settles ? 'That settles it' + (inv.is_first ? ', and sends ' + (inv.company || 'them') + ' their welcome email.' : '.')
+                   : (due ? moUsd(due - amount) + ' will still be due.' : '')))) return moSay('Left alone.');
     const r = await fnRecordPayment(invoiceId, amount, 'bank transfer');
     moSay(r.ok
       ? (r.data && r.data.still_due > 0
           ? moUsd(r.data.paid_so_far) + ' in — ' + moUsd(r.data.still_due) + ' still due.'
           : (moHas('fnPaidWords') ? fnPaidWords(r.data) : 'Paid in full.'))
+      : r.error);
+    if (r.ok) moChanged();
+    await moReload();
+    return r;
+  });
+}
+
+/* Undo a Mark paid. A reason is asked for, because it goes on the client's
+   record; the database decides whether it can still be undone. */
+function moUndoGo(invoiceId){
+  return moOnce('undo:' + invoiceId, async () => {
+    if (!moHas('fnUnmarkPaid')) return moSay(MO_NOT_LOADED);
+    const inv = moFindInvoice(invoiceId) || {};
+    const why = typeof prompt === 'function'
+      ? prompt('Undo paid on ' + (inv.number || 'this invoice') + '? Say why — it goes on ' + (inv.company || 'the client') + '\'s record.') : null;
+    if (why == null || String(why).trim() === '') return moSay('Left alone.');
+    const r = await fnUnmarkPaid(invoiceId, why);
+    moSay(r.ok
+      ? 'No longer marked paid.' + (r.data && r.data.welcome_stopped ? ' Their welcome email was stopped before it went.' : '')
       : r.error);
     if (r.ok) moChanged();
     await moReload();

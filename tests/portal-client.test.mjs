@@ -409,7 +409,7 @@ for (const page of ['doc.html', 'join.html', 'portal.html']) {
        nothing and knows nothing about a client, so it is not a hub module: it is here so
        that the client's pages escape and date exactly as the owner's do, from one copy.
        After it, the portal loads its own journey files — client files only, never the hub's. */
-    const want = page === 'portal.html' ? ['core.js', 'portal-client.js', 'portal-tracker.js', 'portal-schedule.js', 'portal-steps.js'] : ['core.js', 'portal-client.js'];
+    const want = page === 'portal.html' ? ['core.js', 'portal-client.js', 'portal-tracker.js', 'portal-schedule.js', 'portal-steps.js', 'portal-care.js'] : ['core.js', 'portal-client.js'];
     assert.equal(scripts.length, 1 + want.length);
     assert.equal(want[0], 'core.js', 'core.js loads before anything that uses it');
     assert.ok(scripts[0].startsWith('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@'));

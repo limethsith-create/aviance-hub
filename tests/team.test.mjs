@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 /* ───────────── a fake Supabase: rows in memory, same chain as the real one ───────────── */
-const db = { profiles: [], tasks: [], clients: [], prospect_grants: [] };
+const db = { profiles: [], tasks: [], clients: [], prospect_grants: [], team_removals: [] };
 const seen = [];                       // every query, for the assertions that care
 let nextId = 1;
 
@@ -72,13 +72,14 @@ vm.runInContext(SRC + `
   tmTasks,tmAddTask,tmAssign,tmSetTaskStatus,tmSetDue,tmSetPriority,tmSortMine,
   viewTeam,viewWork,tmRenderTeam,tmRenderWork,
   tmLoadTeam,tmLoadWork,tmForget,tmS,TM_DEPARTMENTS,TM_ROLES,
-  tmLoadClients,tmLoadGrants,tmRenderGrants,tmRoleLabel};`,
+  tmLoadClients,tmLoadGrants,tmRenderGrants,tmRoleLabel,tmRemove,tmRemovedWords,tmAskRemove,tmDoRemove};`,
   sandbox, { filename: 'team.js' });
 const A = sandbox.api;
 
 const TODAY = '2026-11-22';
 const reset = (over) => {
-  db.profiles = []; db.tasks = []; db.clients = []; db.prospect_grants = []; seen.length = 0; toasts.length = 0; nextId = 1;
+  db.profiles = []; db.tasks = []; db.clients = []; db.prospect_grants = []; db.team_removals = []; seen.length = 0; toasts.length = 0; nextId = 1;
+  sandbox.sb.rpc = () => Promise.resolve({ data: null, error: null });
   A.tmForget();
   sandbox.authUser = Object.assign({ id: 'u1', uid: 'u1', name: 'Owner', role: 'admin', email: 'owner@aviance.store' }, over || {});
 };
@@ -971,4 +972,82 @@ test('a role the database would refuse is refused here first, in plain words', a
     assert.match(r.error, /admin or team member|Pick the person/i);
     assert.equal(db.profiles[1].role, 'employee', 'and nothing was written');
   }
+});
+
+
+/* ───────────── "Remove from team" (06 B6) ───────────── */
+
+test('the owner can remove a team member, and is told exactly what happened', async () => {
+  reset();
+  db.profiles.push(person({ id: 'u1', name: 'Owner', role: 'admin' }));
+  db.profiles.push(person({ id: 'u7', name: 'Dilini', email: 'dilini@aviance.store', role: 'employee' }));
+  const rpcs = [];
+  sandbox.sb.rpc = (name, args) => {
+    rpcs.push({ name, args });
+    db.profiles.find(p => p.id === args.p_user).approved = false;
+    db.team_removals.push({ user_id: args.p_user, removed_at: '2026-11-30T08:00:00Z' });
+    return Promise.resolve({ data: { name: 'Dilini', signed_out: 2, grants: 1, channels: 3, staff: 0, open_tasks: 1 }, error: null });
+  };
+  await A.tmLoadTeam();
+  let html = A.tmRenderTeam(TODAY);
+  assert.match(html, /tmAskRemove\('u7'\)/, 'a Remove from team button for Dilini');
+  assert.doesNotMatch(html, /tmAskRemove\('u1'\)/, 'never for the owner himself');
+  assert.match(html, />You</);
+
+  A.tmAskRemove('u7');
+  html = A.tmRenderTeam(TODAY);
+  assert.match(html, /Remove <b>Dilini<\/b> from the team\?/);
+  assert.match(html, /signed out; a page they already have open stops working within the hour/);
+  assert.match(html, /Nothing they wrote is deleted/);
+  assert.match(html, /tmDoRemove\('u7'\)/);
+
+  const r = await A.tmDoRemove('u7');
+  assert.equal(r.ok, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(rpcs)), [{ name: 'team_member_remove', args: { p_user: 'u7' } }]);
+  assert.match(toasts.at(-1), /^Dilini is off the team and can see nothing from now on\. Signed out on 2 devices; .*One open task still names them/);
+  html = A.tmRenderTeam(TODAY);
+  assert.match(html, /Removed from the team/);
+  assert.doesNotMatch(html, /Waiting to be let in/, 'a removed person is not put back in the approve queue');
+  assert.match(html, /Let back in/);
+});
+
+test('if Supabase will not end the sessions, the owner is told what to do by hand', () => {
+  reset();
+  const w = A.tmRemovedWords({ name: 'Dilini', signed_out: -1 }, 'dilini@aviance.store');
+  assert.match(w, /Supabase did not let us sign them out, so do it by hand: Supabase, Authentication, Users, dilini@aviance\.store, Sign out\./);
+  assert.match(A.tmRemovedWords({ name: 'Dilini', signed_out: 0 }), /were not signed in anywhere/);
+});
+
+test('removing is refused in plain words before the database is asked', async () => {
+  reset();
+  let asked = 0;
+  sandbox.sb.rpc = () => { asked++; return Promise.resolve({ data: null, error: null }) };
+  assert.match((await A.tmRemove('')).error, /Pick the person/);
+  assert.match((await A.tmRemove('u1')).error, /cannot remove yourself/);
+  reset({ role: 'employee' });
+  sandbox.sb.rpc = () => { asked++; return Promise.resolve({ data: null, error: null }) };
+  assert.match((await A.tmRemove('u7')).error, /Only the owner/);
+  assert.equal(asked, 0);
+  reset();
+  sandbox.sb.rpc = () => Promise.resolve({ data: null, error: { code: 'PGRST202', message: 'Could not find the function public.team_member_remove(p_user) in the schema cache' } });
+  const early = await A.tmRemove('u7');
+  assert.equal(early.ok, false);
+  assert.match(early.error, /20261210_care\.sql/);
+  assert.doesNotMatch(early.error, /schema cache|PGRST/);
+});
+
+test('a team member sees no remove buttons', async () => {
+  reset({ role: 'employee', id: 'u7', uid: 'u7' });
+  db.profiles.push(person({ id: 'u1', name: 'Owner', role: 'admin' }), person({ id: 'u7', name: 'Dilini', role: 'employee' }));
+  await A.tmLoadTeam();
+  assert.doesNotMatch(A.tmRenderTeam(TODAY), /Remove from team|tmAskRemove/);
+});
+
+test('letting someone back in clears the removed note', async () => {
+  reset();
+  db.profiles.push(person({ id: 'u7', name: 'Dilini', approved: false }));
+  db.team_removals.push({ user_id: 'u7', removed_at: '2026-11-30T08:00:00Z' });
+  const r = await A.tmApprove('u7');
+  assert.equal(r.ok, true);
+  assert.equal(db.team_removals.length, 0);
 });

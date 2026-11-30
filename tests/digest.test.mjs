@@ -275,7 +275,9 @@ test('dgMonthClose: months whose end has passed and are not locked, 2x on month 
   const html = dgRenderMonthEnd(r.data);
   /* the onclick is escaped for the attribute it sits in: &#39; is what ' looks like in
      the source, and what the browser hands back to the JavaScript. */
-  assert.ok(html.includes('dgLockMonth(&#39;m1&#39;)') && html.includes('dgLockMonth(&#39;m2&#39;)'), 'a lock button per month');
+  /* the refund rides along as a number, so the one question before a short month
+     locks can say what it costs (money round) */
+  assert.ok(html.includes('dgLockMonth(&#39;m1&#39;, false, 6000)') && html.includes('dgLockMonth(&#39;m2&#39;, false, 3000)'), 'a lock button per month');
 
   /* the button calls the finance function, and nothing else locks anything */
   await dgLockMonth('m1');

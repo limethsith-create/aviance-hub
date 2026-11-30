@@ -356,10 +356,15 @@ test('booking outside the window is refused in a plain sentence', async () => {
   assert.equal(odd.ok, false); assert.match(odd.error, /not a kind of call we book/);
   assert.equal(db.meetings.length, 0, 'nothing was written');
   // and the good case writes one row, with the rules' slot length and zone
-  const good = await mtBook({ kind: 'qualified', clientId: 'c1', startsAt: '2026-11-23T15:00:00.000Z', notes: 'from the website' });
+  /* a client's prospect call is never a bare meetings row: it goes through
+     qualified_call_book, which writes the money row with it (build/calls.sql) */
+  const bare = await mtBook({ kind: 'qualified', clientId: 'c1', startsAt: '2026-11-23T15:00:00.000Z' });
+  assert.equal(bare.ok, false); assert.match(bare.error, /Add a booked call/);
+  assert.equal(db.meetings.length, 0, 'nothing was written');
+  const good = await mtBook({ kind: 'strategy', clientId: 'c1', startsAt: '2026-11-23T15:00:00.000Z', notes: 'from the website' });
   assert.equal(good.ok, true);
   assert.equal(good.data.status, 'booked'); assert.equal(good.data.minutes, 30);
-  assert.equal(good.data.time_zone, 'America/New_York'); assert.equal(good.data.kind, 'qualified');
+  assert.equal(good.data.time_zone, 'America/New_York'); assert.equal(good.data.kind, 'strategy');
   assert.equal(db.meetings.length, 1);
 });
 
@@ -1129,6 +1134,15 @@ test('a meeting\'s panel keeps what the meeting page offers: done, no-show, canc
   db.meetings.push({ id: 'm2', kind: 'review', starts_at: '2026-11-26T15:00:00.000Z', minutes: 30, status: 'booked' });
   await mtLoadCal(); await mtOpenEvent('meeting:m2');
   assert.match(visible(host('modal')), /No client on this one/);
+  // the reason box's own Cancel means "never mind", not "cancel with no reason"
+  const realPrompt = globalThis.prompt;
+  globalThis.prompt = () => null;
+  try {
+    const kept = await mtCancelClick('m2');
+    assert.equal(kept.ok, false);
+    assert.match(kept.error, /still on/);
+    assert.equal(db.meetings[1].status, 'booked', 'pressing Cancel on the box leaves the call alone');
+  } finally { globalThis.prompt = realPrompt; }
   await mtCancelClick('m2', 'they asked');
   assert.equal(db.meetings[1].status, 'cancelled');
   assert.deepEqual(mt.cal.events.map((e) => e.id), ['m1'], 'a cancelled call is not drawn');

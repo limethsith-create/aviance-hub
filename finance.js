@@ -8,6 +8,8 @@
      rules:  open_next_month(client)  recount_month(month)
              lock_month(month)  raise_invoice(month, due_days)
              mark_paid(invoice, via)   paid, and the welcome email with their way in
+             record_payment(invoice, whole dollars)  unmark_paid(invoice, why)
+             grant_free_month(client)  month_lock_check(month)  relock_month(month, why)
 
    The rules live in the database on purpose. A verdict that decides a refund
    should not depend on which screen asked the question.
@@ -304,11 +306,72 @@ async function fnMarkInvoicePaid(invoiceId, via){
    -> {invoice_id, client_id, paid_so_far, still_due, welcome_sent} */
 async function fnRecordPayment(invoiceId, amount, via){
   if (!invoiceId) return fnErr('Pick the invoice first.');
-  const n = Math.round(Number(amount));
+  /* NOT rounded. Math.round here turned 1,999.50 into 2,000, which settled a
+     $2,000 invoice and sent the welcome email. A typed string goes through
+     fnParseDollars; a number must already be whole dollars. */
+  const p = typeof amount === 'string' ? fnParseDollars(amount) : {ok: true, amount: Number(amount)};
+  if (!p.ok) return fnErr(p.error);
+  const n = p.amount;
   if (!Number.isFinite(n) || n <= 0) return fnErr('How much arrived? It has to be more than zero.');
+  if (!Number.isInteger(n)) return fnErr(FN_CENTS_SAYS(n));
   const how = String(via || '').trim().slice(0,60);
   return fnRun(() => sb.rpc('record_payment',
     {p_invoice: invoiceId, p_amount: n, p_via: how || null}), null);
+}
+
+/* What the owner typed, as dollars. Money arrives written every way a bank,
+   a phone keyboard or a European client writes it, and the old reader kept
+   only digits and dots: "2.000" became $2 and "1,999.50" became $2,000.
+     "2000" "2,000" "$2,000.00" "2 000" "2.000" (a European thousands dot)  -> 2000
+     "1,999.50" "1.999,50" "1999.5"   -> refused in words: invoices are whole dollars
+   Anything else is refused rather than guessed. Pure; -> {ok, amount, error}. */
+const FN_CENTS_SAYS = (n) => 'That has cents (' + fnUsdCents(n) + '). Invoices are in whole dollars: type the whole dollars that arrived, and what is left stays owed.';
+function fnUsdCents(n){
+  const v = Number(n);
+  if (!Number.isFinite(v)) return '';
+  const whole = Math.trunc(v), cents = Math.round(Math.abs(v - whole) * 100);
+  return fnUsd(whole) + '.' + String(cents).padStart(2, '0');
+}
+function fnParseDollars(typed){
+  const raw = String(typed == null ? '' : typed).trim();
+  const bad = {ok: false, amount: null, error: 'Type the dollars that arrived, like 2000 or 2,000.'};
+  if (!raw) return bad;
+  const s = raw.replace(/^(usd|us\$)\s*/i, '').replace(/\s*usd$/i, '').replace(/^\$/, '').replace(/[\s\u00a0\u202f']/g, '');
+  let whole = null, frac = '';
+  let m;
+  if ((m = /^(\d{1,3}(?:,\d{3})+)(?:\.(\d+))?$/.exec(s))) { whole = m[1].replace(/,/g, ''); frac = m[2] || ''; }          /* 2,000.00 */
+  else if ((m = /^(\d{1,3}(?:\.\d{3})+)(?:,(\d+))?$/.exec(s))) { whole = m[1].replace(/\./g, ''); frac = m[2] || ''; }   /* 1.500,00 */
+  else if ((m = /^(\d+)(?:\.(\d+))?$/.exec(s))) { whole = m[1]; frac = m[2] || ''; }                                     /* 2000.00 */
+  else if ((m = /^(\d+),(\d{1,2})$/.exec(s))) { whole = m[1]; frac = m[2]; }                                               /* 2000,50 */
+  if (whole === null) return bad;
+  const amount = Number(whole + (frac ? '.' + frac : ''));
+  if (!Number.isFinite(amount)) return bad;
+  if (amount <= 0) return {ok: false, amount: null, error: 'A payment has to be more than zero.'};
+  if (/[1-9]/.test(frac)) return {ok: false, amount, error: FN_CENTS_SAYS(amount)};
+  return {ok: true, amount: Number(whole), error: ''};
+}
+
+/* Paid by mistake. The database undoes it only while nothing downstream has
+   fired (the welcome email waits 10 minutes for exactly this), and otherwise
+   refuses with what fired and what to do instead — that refusal is the answer
+   to show. -> {invoice_id, status, amount_paid, welcome_stopped} */
+async function fnUnmarkPaid(invoiceId, why){
+  if (!invoiceId) return fnErr('Pick the invoice first.');
+  const w = String(why || '').trim().slice(0, 400);
+  if (!w) return fnErr('Say why this payment is being undone. It goes on the client\'s record.');
+  return fnRun(() => sb.rpc('unmark_paid', {p_invoice: invoiceId, p_why: w}), null);
+}
+/* Paid in the last two days, by a person (not the free-month credit, which
+   settles a $0 invoice by itself): the only invoices an undo is offered on. */
+const FN_UNDO_HOURS = 48;
+function fnRecentlyPaid(rows, now){
+  const t = (coreToDate(now) || new Date()).getTime();
+  return (Array.isArray(rows) ? rows : []).filter(r => {
+    if (!r || String(r.status || '') !== 'paid' || !r.paid_at) return false;
+    if (String(r.paid_via || '') === 'free month credit' || String(r.paid_via || '') === 'refund netted') return false;
+    const at = coreToDate(r.paid_at);
+    return !!at && t - at.getTime() >= 0 && t - at.getTime() <= FN_UNDO_HOURS * 3600000;
+  }).sort((a, b) => String(b.paid_at).localeCompare(String(a.paid_at)));
 }
 
 /* How much of an invoice is still owed, and whether part of it has arrived.
@@ -340,7 +403,9 @@ function fnPartPaidWords(row){
    term takes one month's fee off the next block — the same money either way,
    without reshaping a term that counts in threes.
    The owner grants it on purpose; nothing moves a month of fee on its own.
-   -> {client_id, credit_owed} */
+   The database gives it once per client, however many clicks or tabs: a
+   second press is refused in words with the day it was given.
+   -> {client_id, credit_owed, granted_at, amount} */
 async function fnGrantFreeMonth(clientId, reason){
   if (!clientId) return fnErr('Pick the client first.');
   return fnRun(() => sb.rpc('grant_free_month',
@@ -407,7 +472,7 @@ function fnAgeBand(daysLate){
 function fnOwedLine(row, today){
   const r = row || {};
   const who = String(r.company || r.client_name || 'A client');
-  const amt = fnUsd(r.amount);
+  const amt = fnUsd(fnStillDue(r) || r.amount);
   if (fnInvoiceUnsent(r)) return `${who} — ${amt} raised and never sent. Nobody has asked them for it.`;
   const late = fnDaysLate(r.due_on, today);
   if (late == null) return `${who} — ${amt} owed, with no due date on the invoice.`;
@@ -430,7 +495,9 @@ function fnAgeInvoices(rows, today){
     if (id) seen[id] = true;
     const late = fnDaysLate(r.due_on, today);
     const band = byKey[fnAgeBand(late).key];
-    const amt = fnCount(r.amount);
+    /* what is still OWED, not the invoice total: a part-paid invoice counted
+       in full overstated every total on Money (audit H7) */
+    const amt = fnStillDue(r);
     const one = Object.assign({}, r, {daysLate: late, band: band.key, line: fnOwedLine(r, today), unsent: fnInvoiceUnsent(r)});
     band.rows.push(one); band.total += amt; total += amt;
     if (one.unsent) unsentTotal += amt;
@@ -457,7 +524,15 @@ async function fnOwed(today){
      as if it were an invoice invents a $0 line with no due date. An empty
      invoices table is not a failure: it means nothing is owed. */
   const aged = fnAgeInvoices(inv.ok ? rows : (work.ok ? work.data || [] : []).filter(w => w && w.id), today);
-  return fnOk(Object.assign(aged, {trouble: [inv.ok ? '' : inv.error, work.ok ? '' : work.error].filter(Boolean)}));
+  let recent = inv.ok ? fnRecentlyPaid(rows, today) : [];
+  if (recent.some(r => !r.company)) {
+    /* a paid invoice is not in v_invoice_work, so its company comes from clients */
+    const cl = await fnClients();
+    const who = {}; (cl.ok ? cl.data || [] : []).forEach(c => { if (c && c.id) who[c.id] = c.company });
+    recent = recent.map(r => r.company ? r : Object.assign({}, r, {company: who[r.client_id] || ''}));
+  }
+  return fnOk(Object.assign(aged, {recent,
+    trouble: [inv.ok ? '' : inv.error, work.ok ? '' : work.error].filter(Boolean)}));
 }
 
 /* ---- refunds: owed, then actually paid ---------------------------- */
@@ -506,6 +581,15 @@ function fnRefundLine(row){
   const amt = fnUsd(r.amount);
   const state = fnRefundState(r);
   if (state === 'waived') return `${who} —${month || ''} ${amt} set aside.`;
+  if (state === 'paid' && /^netted/.test(String(r.paid_via || ''))) {
+    /* decision 3: a refund is set off against what they still owed us; only
+       the difference is sent */
+    const rest = fnRefundStillOwed(r);
+    const ref = String(r.paid_reference || '').trim();
+    return `${who} —${month ? month + ':' : ''} ${fnUsd(r.paid_amount == null ? r.amount : r.paid_amount)} of ${amt} taken off what they owed us`
+      + (ref ? ` (${ref})` : '') + '.'
+      + (rest > 0 ? ` ${fnUsd(rest)} is still to send them.` : ' Nothing is left to send.');
+  }
   if (state === 'paid') {
     const how = String(r.paid_via || '').trim();
     const when = r.paid_at ? coreDayKey(r.paid_at) : '';
@@ -667,8 +751,10 @@ function fnRefundPaidWords(data){
    it works out no refund of its own. */
 function fnReconcile(invoices, refunds, client){
   const c = client || {};
-  const paidIn = (Array.isArray(invoices) ? invoices : [])
-    .filter(fnInvoicePaid).reduce((s, r) => s + fnCount(r.amount), 0);
+  /* money that arrived in parts is money in (audit H2/F10): a paid invoice
+     counts in full, an unpaid one by what has come in so far */
+  const paidIn = (Array.isArray(invoices) ? invoices : []).filter(r => r && !fnInvoiceDead(r))
+    .reduce((s, r) => s + (fnInvoicePaid(r) ? fnCount(r.amount) : fnPaidSoFar(r)), 0);
   const list = Array.isArray(refunds) ? refunds : [];
   const owed = list.reduce((s, r) => s + fnRefundStillOwed(r), 0);
   const sent = list.filter(r => fnRefundState(r) === 'paid')
@@ -735,37 +821,27 @@ function fnRefundGaps(months, refunds){
    next one and raise its invoice — EXCEPT where the answer is not settled, and
    there it refuses in words rather than guessing. */
 
-/* Which months a term bills on. A monthly term bills every month; a 3-month
-   term bills months 1, 4, 7 … and raise_invoice returns null in between.
-   This mirrors raise_invoice; it does not decide anything raise_invoice does
-   not already do. */
+/* Which months a term bills on. A monthly term bills every month. A 3-month
+   term bills months 1-3 as one invoice on month 1; after month 3 it carries on
+   month to month at the normal monthly price (clause 7.1, the owner's decision
+   of 30 Nov), so every month from 4 bills. This mirrors raise_invoice; it
+   decides nothing raise_invoice does not already do. */
 function fnTermCovers(client){ return String((client || {}).term || 'monthly') === '3month' ? 3 : 1 }
 function fnBillsOnMonth(client, monthNo){
   const n = fnCount(monthNo);
-  return n >= 1 && (n - 1) % fnTermCovers(client) === 0;
+  if (n < 1) return false;
+  if (fnTermCovers(client) === 3) return n === 1 || n >= 4;
+  return true;
 }
 
-/* THE QUESTION THE OWNER HAS NOT ANSWERED. A 3-month prepay reaches month four
-   and the contract and the system disagree about whether that is a new term.
-   Checked on the live functions inside a rolled-back transaction on 2026-11-27:
-   open_next_month opens month 4 without complaint, and raise_invoice(month 4)
-   raises a NEW invoice for 3 x the discounted monthly fee, noted
-   "Months 4-6, 3-month term." So the DATABASE already believes a 3-month term
-   rolls into another one at the same discount, for ever. Nothing in the browser
-   can get there, because nothing opens month two in the first place. That is
-   half of each answer, which is the one thing we must not ship.
-
-   Until the owner says, this refuses and asks. It does not pick. */
+/* Month four of a 3-month term used to be refused here, pointing the owner at
+   a Settings option that never existed. The agreement answers it (clause 7.1):
+   after month 3 the client carries on month to month at the normal monthly
+   price until they give notice (7.2), and notice is clients.ended_on, which
+   fnCloseMonth already refuses on. raise_invoice bills it. Nothing to ask;
+   kept so older callers get the same shape. */
 function fnRenewalDecision(client, nextMonthNo){
-  const c = client || {};
-  const n = fnCount(nextMonthNo);
-  if (fnTermCovers(c) === 1 || !fnBillsOnMonth(c, n) || n <= 1) return {decide: false, question: ''};
-  const fee = fnUsd(fnCount(c.monthly_fee) * 3);
-  return {decide: true, monthNo: n, question:
-    `${c.company || 'This client'} is on a 3-month term and month ${n} starts a new one. `
-    + `Aviance OS would raise ${fee} for months ${n} to ${n + 2} at the 3-month price. `
-    + `Nobody has said whether a 3-month client is billed again at month ${n}, so nothing has been raised. `
-    + `Decide it once in Settings and this stops asking.`};
+  return {decide: false, question: ''};
 }
 
 /* Lock a month, then keep the clock running: open the next month and raise its
@@ -838,6 +914,23 @@ async function fnCloseMonthOnce(monthId){
     says: inv.data
       ? 'Month ' + fnCount(m.month_no) + ' is locked, month ' + next + ' is open, and ' + fnUsd(inv.data.amount) + ' is raised as a draft. Send it from Invoices.'
       : 'Month ' + fnCount(m.month_no) + ' is locked and month ' + next + ' is open. Nothing to bill for it.'});
+}
+
+/* Is this month safe to lock? The month-end engine's own tests (an unanswered
+   call, an open dispute, short and never paid), for ONE month on any day.
+   Ending a client asks this before it locks anything.
+   -> {ready, why_not, refund_if_locked, ...} */
+async function fnMonthLockCheck(monthId){
+  if (!monthId) return fnErr('Pick the month first.');
+  return fnRun(() => sb.rpc('month_lock_check', {p_month: monthId}), null);
+}
+/* A locked month whose calls have changed since: recount it and make the
+   refund match, with the reason written on the client's record. -> the month */
+async function fnRelockMonth(monthId, why){
+  if (!monthId) return fnErr('Pick the month first.');
+  const w = String(why || '').trim().slice(0, 600);
+  if (!w) return fnErr('Say why this month is being corrected. The client may ask.');
+  return fnRun(() => sb.rpc('relock_month', {p_month: monthId, p_why: w}), null);
 }
 
 /* ---- starting a client -------------------------------------------- */

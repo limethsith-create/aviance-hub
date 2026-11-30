@@ -7,6 +7,8 @@
      viewProspects()  the list — searchable, filterable, paged, never loading
                       everything. This is the screen the owner lives in.
      viewProspect()   one prospect, whole.
+   For the owner, the list sits behind a second tab: the first is his own
+   follow-ups after a cold call, drawn by followups.js (see prTabsHtml).
 
    The tables are the ones the schema already has (SCHEMA.md): outreach_threads
    is one prospect company's thread, outreach_messages hangs off it,
@@ -50,6 +52,7 @@ const prS = {
   rows:null, total:0, page:0,
   f:{client:'', campaign:'', sentiment:'', booked:'any', q:''},
   sync:null,               /* [{client_id, status, last_synced_at}] — when each account was last read */
+  tab:'followups',         /* the owner's tab: his own follow-ups, or the client campaigns */
   err:'', clientsErr:'', campaignsErr:'', seq:0, busy:false,
   thread:null, threadId:'', threadErr:''
 };
@@ -413,9 +416,53 @@ function prRenderList(now){
   return head + prRenderFilters() + err + table;
 }
 
+/* ---- the owner's two tabs ----------------------------------------
+   The owner has two kinds of prospect: the businesses Aviance emails FOR a client (the list
+   above), and the people he has cold-called himself and is following up (followups.js). The
+   second is his own pipeline and the more urgent of the two — somebody reading their page right
+   now is a call to make — so it is the first tab. Anybody who is not the owner sees no tabs and
+   the list exactly as before; the follow-up functions refuse them in the database anyway. */
+function prHasFollowups(){ return prIsOwner() && typeof fuPanel === 'function' }
+function prTabsHtml(){
+  const on = prS.tab === 'campaigns' ? 'campaigns' : 'followups';
+  const warm = typeof fuWarmCount === 'function' ? fuWarmCount() : '';
+  const tab = (key, label, extra) => `<button class="pr-tab${on === key ? ' on' : ''}" type="button" role="tab" id="prTab-${key}"
+      aria-selected="${on === key ? 'true' : 'false'}" aria-controls="prPane-${key}" onclick="prSetTab('${key}')">${prX(label)}${extra || ''}</button>`;
+  return `<div class="pr-tabs" role="tablist" aria-label="Prospects">
+    ${tab('followups', 'Your follow-ups', warm ? ` <span class="pr-tabcount" id="prWarmCount" title="read their page in the last 7 days">${prX(warm)} warm</span>` : ' <span class="pr-tabcount" id="prWarmCount" hidden></span>')}
+    ${tab('campaigns', 'Client campaigns')}
+  </div>`;
+}
+function prSetTab(t){
+  prS.tab = t === 'campaigns' ? 'campaigns' : 'followups';
+  if (typeof document === 'undefined' || !document.getElementById) return prS.tab;
+  ['followups', 'campaigns'].forEach(k => {
+    const pane = document.getElementById('prPane-' + k), btn = document.getElementById('prTab-' + k);
+    const on = k === prS.tab;
+    if (pane) pane.hidden = !on;
+    if (btn) { btn.setAttribute('aria-selected', on ? 'true' : 'false'); btn.classList.toggle('on', on); }
+  });
+  return prS.tab;
+}
+/* followups.js calls this when its list has loaded, so the "2 warm" beside the tab is current. */
+function prTabCount(){
+  if (typeof document === 'undefined' || !document.getElementById) return;
+  const el = document.getElementById('prWarmCount');
+  if (!el) return;
+  const warm = typeof fuWarmCount === 'function' ? fuWarmCount() : '';
+  el.textContent = warm ? warm + ' warm' : '';
+  el.hidden = !warm;
+}
+
 function viewProspects(){
   prLoadList();
-  return `<div id="prListHost" class="pr">${prRenderList()}</div>`;
+  const list = `<div id="prListHost" class="pr">${prRenderList()}</div>`;
+  if (!prHasFollowups()) return list;
+  const on = prS.tab === 'campaigns' ? 'campaigns' : 'followups';
+  return `<div class="pr-tabbed">${prTabsHtml()}
+    <div id="prPane-followups" role="tabpanel" aria-labelledby="prTab-followups"${on === 'followups' ? '' : ' hidden'}>${fuPanel()}</div>
+    <div id="prPane-campaigns" role="tabpanel" aria-labelledby="prTab-campaigns"${on === 'campaigns' ? '' : ' hidden'}>${list}</div>
+  </div>`;
 }
 
 /* Each filter change starts a fresh read, and only the newest read paints (prS.seq),
@@ -572,5 +619,7 @@ function prForget(){
   prS.f = {client:'', campaign:'', sentiment:'', booked:'any', q:''};
   prS.err = ''; prS.clientsErr = ''; prS.campaignsErr = '';
   prS.thread = null; prS.threadId = ''; prS.threadErr = '';
+  prS.tab = 'followups';
   prS.seq = prS.seq + 1;
+  if (typeof fuForget === 'function') fuForget();   /* the follow-ups live behind this screen's tab */
 }

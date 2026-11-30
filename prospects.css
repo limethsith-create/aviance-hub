@@ -143,3 +143,18 @@
   .pr-kv-row { grid-template-columns: 1fr; gap: 2px; }
   .pr-table thead th, .pr-table tbody td { padding: var(--s3); }
 }
+
+/* ---- the owner's two tabs: his own follow-ups, and the client campaigns ---- */
+.pr-tabbed { display: grid; gap: var(--s4); }
+.pr-tabs { display: flex; gap: 0; border-bottom: 1px solid var(--border-strong); }
+.pr-tab {
+  font: inherit; font-size: var(--fs-base); font-weight: 600; color: var(--muted);
+  background: none; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px;
+  padding: var(--s2) var(--s4) var(--s3); cursor: pointer; min-height: 40px;
+}
+.pr-tab:hover { color: var(--text); }
+.pr-tab.on { color: var(--text); border-bottom-color: var(--brand); }
+.pr-tabcount {
+  font-family: var(--mono); font-size: var(--fs-min); font-weight: 600; letter-spacing: .04em;
+  color: var(--red); margin-left: var(--s1);
+}

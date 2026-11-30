@@ -26,6 +26,20 @@
 
    Every function returns {ok, data, error} and never throws (the plumbing is finance.js's).
    `error` is plain words, safe to show a person. Every screen draws with zero rows.
+
+   What happens to the person who booked (20261211_discovery_journey.sql does the work; this
+   file only presses the buttons and lays out what the database says):
+     Move / Cancel        booking_move(), booking_cancel(): one email to them, in their zone. A
+                          move is a NEW booking that takes over from the old one, so the new time
+                          gets a new Google invite; the old Google event can only be deleted by
+                          hand, and the panel says so with a link to it.
+     Running late         booking_running_late(): one email, "running N minutes late, still on".
+     Nobody came          the plain status write; the database starts the follow-ups (we missed
+                          you with two real times, day 1, 3, 7) and stops them on a rebook.
+     They replied         booking_replied(): replies are not stored anywhere we can read, so the
+                          owner says so and the follow-ups stop.
+     Lost + check back    revisit_on: on that day a task and a draft email in Replies.
+     Undo lost            booking_reopen().
    ================================================================================= */
 
 /* A booking's status: the pill colour and the words for it. */
@@ -62,6 +76,32 @@ const PL_RUNNING_MS = 30 * 60000;
    and the panel does not, or the other way round. */
 const PL_GRACE_MIN = 20;
 const PL_BRIEF_DEPTH = 3;
+/* "Call done" with no Won or Lost is asked about again after two days: a "let me think about
+   it" that nobody chases is a lost sale nobody decided to lose. */
+const PL_HELD_ASK_H = 48;
+/* A no-show is left alone while its follow-ups run (the day-7 email is the last), and asked
+   about once they have stopped — or, where the row does not say (the bell reads only six
+   columns), eight days after the call. */
+const PL_NOSHOW_ASK_DAYS = 8;
+/* The one-tap "running late" choices (decision 6), and how close to the call they show. */
+const PL_LATE_MINUTES = [5, 10, 15];
+const PL_LATE_WINDOW_MIN = 30;
+/* Where the no-show follow-ups stand (discovery_bookings.nurture). */
+const PL_NURTURE_WORDS = {
+  running: 'Follow-up emails are going out.', replied: 'They replied, so the follow-ups stopped.',
+  rebooked: 'They booked again, so the follow-ups stopped.', done: 'All the follow-ups have gone. Nothing more is sent.',
+  second_noshow: 'Second no-show: no automatic email went to them. Rebook them only if they reply.',
+  stopped: 'The follow-ups were stopped.', lost: 'Marked lost, so the follow-ups stopped.',
+};
+/* The emails beyond the confirmation and reminders (discovery_touches.step). */
+const PL_TOUCH_WORDS = {
+  missed: '"Sorry we missed each other", with two times', day1: 'Day 1: "still want to find a time?"',
+  day3: 'Day 3: "still worth 30 minutes?"', day7: 'Day 7: closing the loop',
+  still_on: '"Still good?" three days before', late_5: 'Running 5 minutes late', late_10: 'Running 10 minutes late',
+  late_15: 'Running 15 minutes late', cancelled: 'Your call is cancelled', checkback: 'Check back ("is now a better time?")',
+};
+/* The Google calendar the Apps Script puts events in (biz('email')), for the link to an old event. */
+const PL_CAL_EMAIL = 'aviancelk@gmail.com';
 
 /* The plans a sale may be put on: the three on offer (FN_PLANS, finance.js). A plan
    code left on an old row is refused by plCloseWon and read as "Retired plan". */
@@ -99,7 +139,9 @@ function plRel(v, now) {
 }
 function plStatusPill(s) { const m = PL_STATUS_WORDS[s] || ['grey', String(s || '—')]; return `<span class="pill ${m[0]}">${esc(m[1])}</span>`; }
 function plLossWord(r) { return PL_LOSS_WORDS[r] || String(r || ''); }
-function plIsOpen(b) { return Boolean(b) && !PL_CLOSED.includes(String(b.status)); }
+/* A booking another one has taken over from (moved, or booked again) is history, whatever
+   its status says. */
+function plIsOpen(b) { return Boolean(b) && !PL_CLOSED.includes(String(b.status)) && !b.replaced_by; }
 function plWho(b) { return String((b && (b.company || b.name)) || 'Someone'); }
 /* 0–100 if that is what it is; '' when the research engine has not scored them. */
 function plScore(b) { const n = Number(b && b.score); return Number.isFinite(n) ? n : ''; }
@@ -142,6 +184,12 @@ const PL_IN_CHUNK = 150;
 /* The five columns the funnel counts. `discovery_bookings` has over thirty, and
    the funnel needs none of the rest to add up. */
 const PL_FUNNEL_COLS = 'id,status,lost_reason,call_at,created_at';
+/* ...and the one that says a cancelled row was only moved, so a moved call is not counted as
+   a second enquiry. Asked for first; if the database is older than that column the five are
+   asked for again on their own. */
+const PL_FUNNEL_COLS_MOVED = PL_FUNNEL_COLS + ',replaced_by';
+/* A cancelled booking another one took over from: the same person, not a new enquiry. */
+function plWasMoved(b) { return Boolean(b) && String(b.status) === 'cancelled' && Boolean(b.replaced_by); }
 
 /* ---- the bookings ------------------------------------------------- */
 
@@ -204,11 +252,13 @@ async function plBooking(id) {
      six round trips end to end, which on a slow connection is most of a second
      of nothing. The brief is read ONCE and handed to plResearchState, which
      used to read it a second time by itself. */
-  const [brief, log, client, prices] = await Promise.all([
+  const [brief, log, client, prices, touches, related] = await Promise.all([
     plBrief(id),
     plResearchLog(id, 20),
     plRun(() => sb.from('clients').select('*').eq('booking_id', id).limit(1), []),
     plRun(() => sb.from('plan_prices').select('*'), []),
+    plTouches(id),
+    plRelated(b),
   ]);
   const state = plResearchFrom(brief, log);
   const theClient = client.ok && Array.isArray(client.data) && client.data.length ? client.data[0] : null;
@@ -231,7 +281,33 @@ async function plBooking(id) {
     client: theClient,
     prices: prices.ok && Array.isArray(prices.data) ? prices.data.filter(Boolean) : [],
     invoice,
+    /* the follow-up emails; [] when the database does not have them (yet) */
+    touches: touches.ok && Array.isArray(touches.data) ? touches.data.filter(Boolean) : [],
+    /* the booking this one took over from, and the one that took over from it */
+    replaced: related.replaced, next: related.next,
   });
+}
+
+/* The emails beyond the confirmation and the reminders, oldest first. A database without
+   discovery_touches answers an error, which here means "none". */
+async function plTouches(bookingId) {
+  if (!bookingId) return plOk([]);
+  const got = await plRun(() => sb.from('discovery_touches').select('*').eq('booking_id', bookingId)
+    .order('id', { ascending: true }), []);
+  return got.ok ? got : plOk([]);
+}
+/* The bookings either side of a move: what it replaced (for "moved from", and the old Google
+   event to delete) and what replaced it (for "open the new booking"). Never fails the panel. */
+const PL_RELATED_COLS = 'id,call_at,status,timezone,calendar_event_id,cancelled_at';
+async function plRelated(b) {
+  const out = { replaced: null, next: null };
+  const one = async (id) => {
+    if (!id) return null;
+    const got = await plRun(() => sb.from('discovery_bookings').select(PL_RELATED_COLS).eq('id', id).maybeSingle(), null);
+    return got.ok && got.data ? got.data : null;
+  };
+  [out.replaced, out.next] = await Promise.all([one(b && b.replaces), one(b && b.replaced_by)]);
+  return out;
 }
 
 /* What they filled in on the website, in the order it is worth reading. */
@@ -408,14 +484,86 @@ function plIsLossReason(r) { return PL_LOSS_REASONS.includes(String(r || '')); }
 
 /* Lost, with a reason from the short list. Anything else is turned down, so the funnel
    keeps meaning something. */
-async function plLost(bookingId, reason) {
+async function plLost(bookingId, reason, revisitOn, now) {
   if (!bookingId) return plErr('No booking was asked for.');
   if (!plIsLossReason(reason)) {
     return plErr('Pick why we lost them: ' + PL_LOSS_REASONS.map((r) => plLossWord(r).toLowerCase()).join(', ') + '.');
   }
-  return plRun(() => sb.from('discovery_bookings').update({
-    status: 'lost', lost_reason: String(reason), lost_at: new Date().toISOString(),
-  }).eq('id', bookingId).select().single(), null);
+  const patch = { status: 'lost', lost_reason: String(reason), lost_at: new Date().toISOString() };
+  /* the check-back day is optional; only sent when there is one, so Lost still works on a
+     database that has no revisit_on column yet */
+  if (revisitOn != null && String(revisitOn).trim() !== '') {
+    const day = plCheckBackDay(revisitOn, now);
+    if (!day.ok) return day;
+    patch.revisit_on = day.data;
+  }
+  return plRun(() => sb.from('discovery_bookings').update(patch).eq('id', bookingId).select().single(), null);
+}
+
+/* A check-back day: YYYY-MM-DD, after today, and within two years. */
+function plCheckBackDay(v, now) {
+  const s = String(v == null ? '' : v).trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  const d = m ? new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))) : null;
+  if (!d || isNaN(d) || d.toISOString().slice(0, 10) !== s) return plErr('Pick the check-back day from the calendar.');
+  const today = plIsoDay(now || new Date());
+  if (s <= today) return plErr('Pick a check-back day after today.');
+  const far = new Date((now || new Date()).getTime() + 730 * 86400000);
+  if (s > plIsoDay(far)) return plErr('Pick a check-back day within the next two years.');
+  return plOk(s);
+}
+function plIsoDay(d) { const x = plDate(d); return x ? x.toISOString().slice(0, 10) : ''; }
+/* "Next quarter": the first Monday of the next calendar quarter. */
+function plNextQuarter(now) {
+  const t = plDate(now) || new Date();
+  const q = Math.floor(t.getUTCMonth() / 3) + 1;
+  const d = new Date(Date.UTC(t.getUTCFullYear() + (q === 4 ? 1 : 0), (q % 4) * 3, 1));
+  while (d.getUTCDay() !== 1) d.setUTCDate(d.getUTCDate() + 1);
+  return d.toISOString().slice(0, 10);
+}
+
+/* ---- the owner's other buttons (database functions, owner only) -- */
+
+/* Move a call to one of the free times. -> {booking_id (the new one), old_booking_id, when,
+   old_invite, event_url}. The database refuses a time the website would not sell. */
+async function plMove(bookingId, startIso) {
+  if (!bookingId) return plErr('No booking was asked for.');
+  const at = plDate(startIso);
+  if (!at) return plErr('Pick the new time first.');
+  const r = await plRun(() => sb.rpc('booking_move', { p_booking: bookingId, p_start: at.toISOString() }), null);
+  if (r.ok && !(r.data && r.data.booking_id)) return plErr('The move did not come back. Open the Calendar again to see where it stands.');
+  return r;
+}
+/* Cancel a call still to come. tell=false sends them nothing (a test or a spam booking). */
+async function plCancel(bookingId, reason, tell) {
+  if (!bookingId) return plErr('No booking was asked for.');
+  const why = String(reason == null ? '' : reason).trim().slice(0, 300);
+  return plRun(() => sb.rpc('booking_cancel', { p_booking: bookingId, p_reason: why || null, p_tell: tell !== false }), null);
+}
+/* "Running N minutes late, still on" to the person waiting, and to nobody else. */
+async function plLate(bookingId, minutes) {
+  if (!bookingId) return plErr('No booking was asked for.');
+  const n = Number(minutes);
+  if (!PL_LATE_MINUTES.includes(n)) return plErr('Pick 5, 10 or 15 minutes.');
+  return plRun(() => sb.rpc('booking_running_late', { p_booking: bookingId, p_minutes: n }), null);
+}
+/* They answered one of the follow-ups: the rest stop. */
+async function plReplied(bookingId) {
+  if (!bookingId) return plErr('No booking was asked for.');
+  return plRun(() => sb.rpc('booking_replied', { p_booking: bookingId }), null);
+}
+/* Undo Lost: back to what it was before. */
+async function plReopen(bookingId) {
+  if (!bookingId) return plErr('No booking was asked for.');
+  return plRun(() => sb.rpc('booking_reopen', { p_booking: bookingId }), null);
+}
+/* The times a call can move to: exactly what the website would offer now. */
+async function plFreeTimes(days) {
+  const n = Number(days) > 0 ? Math.min(Number(days), 31) : 21;
+  const got = await plRun(() => sb.rpc('free_slots', { p_days: n }), []);
+  if (!got.ok) return got;
+  return plOk((Array.isArray(got.data) ? got.data : []).filter((x) => x && plDate(x.starts_at))
+    .sort((a, b) => plMs(a.starts_at) - plMs(b.starts_at)));
 }
 
 /* The call happened. Whether we won it is a separate answer (plCloseWon / plLost). */
@@ -437,14 +585,16 @@ async function plNoShow(bookingId) {
 /* Counted from the rows themselves, every time. Nothing here reads a stored total. */
 async function plFunnel(range) {
   const r = range || {};
-  const got = await plPages((from, to) => {
-    let q = sb.from('discovery_bookings').select(PL_FUNNEL_COLS);
+  const ask = (cols) => plPages((from, to) => {
+    let q = sb.from('discovery_bookings').select(cols);
     if (r.from) q = q.gte('created_at', r.from);
     if (r.to) q = q.lte('created_at', r.to);
     return q.order('id', { ascending: true }).range(from, to);
   });
+  let got = await ask(PL_FUNNEL_COLS_MOVED);
+  if (!got.ok) got = await ask(PL_FUNNEL_COLS);
   if (!got.ok) return got;
-  const rows = (Array.isArray(got.data) ? got.data : []).filter(Boolean);
+  const rows = (Array.isArray(got.data) ? got.data : []).filter((b) => b && !plWasMoved(b));
 
   const enquiries = rows.length;
   const booked = rows.filter((b) => b.call_at).length;
@@ -490,9 +640,61 @@ function plPlanWord(p) { return fnPlanWord(p); }
    nobody has yet said the call was held or that no one came. */
 function plNeedsOutcome(b, now) {
   const t = plMs(b && b.call_at); if (!t || !plIsOpen(b)) return false;
+  const s = String(b.status), since = (now || new Date()).getTime() - t;
+  /* "Call done" but nobody said whether they bought: asked again after two days. */
+  if (s === 'held') return since > PL_HELD_ASK_H * 3600000;
+  /* a no-show: not while its follow-ups are going out; asked once they have stopped */
+  if (s === 'no_show') {
+    const n = b.nurture == null ? '' : String(b.nurture);
+    if (n === 'running') return false;
+    if (n) return true;
+    return since > PL_NOSHOW_ASK_DAYS * 86400000;
+  }
+  if (PL_HELD.includes(s)) return false;
+  return since > PL_GRACE_MIN * 60000;
+}
+/* What the panel asks when a booking needs an outcome, in its own words. */
+function plOutcomeAsk(b) {
+  const s = String((b && b.status) || '');
+  if (s === 'held') return 'The call happened. Did they buy? Mark it won or lost.';
+  if (s === 'no_show') return 'The follow-ups have stopped. Move the call if they want another time, or mark it lost.';
+  return 'Mark it done, a no-show, won or lost.';
+}
+/* Inside the half hour either side of the call: the "running late" buttons show. */
+function plLateWindow(b, now) {
+  const t = plMs(b && b.call_at); if (!t || !plIsOpen(b)) return false;
+  if (PL_HELD.includes(String(b.status)) || String(b.status) === 'no_show') return false;
+  return Math.abs((now || new Date()).getTime() - t) <= PL_LATE_WINDOW_MIN * 60000;
+}
+/* A call that can still be moved: still coming, or a no-show they want to rebook. */
+function plCanMove(b) {
+  if (!b || b.replaced_by) return false;
   const s = String(b.status);
-  if (PL_HELD.includes(s) || s === 'no_show') return false;
-  return (now || new Date()).getTime() - t > PL_GRACE_MIN * 60000;
+  return s === 'no_show' || (plIsOpen(b) && !PL_HELD.includes(s));
+}
+/* A call that can still be cancelled: still coming, or at most half an hour in. */
+function plCanCancel(b, now) {
+  if (!b || b.replaced_by || !plIsOpen(b) || PL_HELD.includes(String(b.status)) || String(b.status) === 'no_show') return false;
+  return plMs(b.call_at) > (now || new Date()).getTime() - PL_LATE_WINDOW_MIN * 60000;
+}
+/* The address of a Google Calendar event the Apps Script made, so the owner can delete it.
+   eid is base64 of "<event id> <calendar>"; Apps Script's ids end in "@google.com", which the
+   address leaves out. Best effort: the panel says what to do in words as well. */
+function plEventUrl(eventId) {
+  const id = String(eventId == null ? '' : eventId).trim().replace(/@google\.com$/, '');
+  if (!id) return '';
+  let enc = '';
+  try { enc = typeof btoa === 'function' ? btoa(id + ' ' + PL_CAL_EMAIL) : Buffer.from(id + ' ' + PL_CAL_EMAIL).toString('base64'); } catch (e) { return ''; }
+  return 'https://calendar.google.com/calendar/event?eid=' + enc.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+/* A time on their clock: "Thu 10 Dec, 10:00 AM (America/Chicago)". */
+function plWhenIn(v, zone) {
+  const d = plDate(v); if (!d) return '';
+  const z = String(zone || '').trim();
+  try {
+    return new Intl.DateTimeFormat('en-US', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: z || undefined }).format(d)
+      + (z ? ' ' + z.replace(/^.*\//, '').replace(/_/g, ' ') + ' time' : '');
+  } catch (e) { return plWhen(d); }
 }
 
 /* ---- one booking, laid out (the Calendar's panel draws this) ------ */
@@ -521,9 +723,10 @@ function renderPlBrief(sections, state, bookingId) {
 }
 
 /* The outcome buttons, or what was decided. Every button here writes through the data
-   functions above; nothing is written from the Calendar itself. */
-function renderPlOutcome(d) {
+   functions above; nothing is written from the Calendar itself. `now` is for tests. */
+function renderPlOutcome(d, now) {
   const b = d.booking, id = b.id, s = String(b.status);
+  const at = now || new Date();
   if (d.client) {
     const c = d.client, inv = d.invoice;
     /* an old client on a plan no longer on offer: said so, with none of its old terms */
@@ -537,24 +740,120 @@ function renderPlOutcome(d) {
   if (s === 'won') {
     return `<div class="card pl-pad pl-outcome"><b>Won</b><p class="muted">This call is already marked won, so there is nothing more to record here.</p></div>`;
   }
-  if (s === 'lost') {
-    return `<div class="card pl-pad pl-outcome"><b>Lost</b><p class="muted">${esc(b.lost_reason ? plLossWord(b.lost_reason) : 'No reason was recorded.')}</p></div>`;
-  }
-  if (s === 'cancelled') {
-    return `<div class="card pl-pad pl-outcome"><b>Cancelled</b><p class="muted">This call was cancelled, so there is nothing to record.</p></div>`;
-  }
+  if (s === 'lost') return renderPlLostCard(b, at);
+  if (s === 'cancelled') return renderPlCancelledCard(d);
   const picked = PL_PLANS.includes(String(b.plan)) ? String(b.plan) : '';
   const said = s === 'held' ? 'The call is marked as done. Did they buy?'
     : s === 'no_show' ? 'Marked as nobody came. If that was the end of it, mark it lost below.' : '';
-  return `<div class="card pl-pad pl-outcome"><b>How did it go?</b>
+  const ask = plNeedsOutcome(b, at) && (s === 'held' || s === 'no_show') ? plOutcomeAsk(b) : '';
+  return `${renderPlMovedNote(d)}${renderPlLate(b, at)}<div class="card pl-pad pl-outcome"><b>How did it go?</b>
     ${said ? `<p class="muted">${esc(said)}</p>` : ''}
+    ${ask ? `<p class="pl-small pl-warn">${esc(ask)}</p>` : ''}
     <div class="pl-acts">${s === 'held' ? '' : `<button class="btn ghost" onclick="plMarkHeld(${plAttr(id)})">Call done</button>`}
       ${s === 'no_show' ? '' : `<button class="btn ghost" onclick="plMarkNoShow(${plAttr(id)})">Nobody came</button>`}</div>
     <div class="pl-acts"><button class="btn" onclick="plOpenWon()" aria-controls="plWonPick">Won</button></div>
     ${renderPlWonPicker(b, { open: false, prices: d.prices, recommended: plRecommendedPlan(d.brief) })}
     <div class="field"><label for="plLossReason">If we lost them, why</label><select id="plLossReason" data-tk-form><option value="">Pick a reason</option>${PL_LOSS_REASONS.map((r) => `<option value="${esc(r)}">${esc(plLossWord(r))}</option>`).join('')}</select></div>
+    <div class="field pl-revisit"><label for="plRevisit">Check back on <span class="muted">(optional, for “not now”)</span></label>
+      <div class="pl-acts"><input type="date" id="plRevisit" data-tk-form min="${esc(plIsoDay(new Date(at.getTime() + 86400000)))}"><button type="button" class="btn ghost" onclick="plRevisitNextQuarter()">Next quarter</button></div>
+      <p class="muted pl-small">On that day you get a task, and a short email to them waits in Replies for you to send.</p></div>
     <div class="pl-acts"><button class="btn ghost" onclick="plMarkLost(${plAttr(id)})">Lost</button></div>
-    </div>`;
+    </div>${renderPlFollowups(d)}${renderPlMoveCancel(b, at)}`;
+}
+
+/* Lost: why, when, the check-back day if there is one, and a way back. */
+function renderPlLostCard(b, now) {
+  const bits = [b.lost_reason ? plLossWord(b.lost_reason) : 'No reason was recorded.'];
+  if (b.lost_at) bits.push('Marked lost ' + plWhen(b.lost_at) + '.');
+  let back = '';
+  if (b.revisit_on) {
+    back = b.checkback_at
+      ? 'The check-back for ' + String(b.revisit_on) + ' is done: a task was made and the email went to Replies.'
+      : String(b.nurture) === 'rebooked' ? 'They booked again by themselves, so there is no check-back.'
+      : 'Check back on ' + String(b.revisit_on) + '. That day you get a task and a draft email in Replies.';
+  }
+  return `<div class="card pl-pad pl-outcome"><b>Lost</b><p class="muted">${esc(bits.join(' '))}</p>
+    ${back ? `<p class="pl-small">${esc(back)}</p>` : ''}
+    <div class="pl-acts"><button type="button" class="btn ghost" onclick="plMarkReopen(${plAttr(b.id)})">Undo lost</button></div>
+    <p class="muted pl-small">Undo puts the call back to where it was before. A call still to come gets its time back only if nobody has booked it since.</p></div>`;
+}
+
+/* Cancelled: moved (with the way to the new booking) or called off; and the old Google event. */
+function renderPlCancelledCard(d) {
+  const b = d.booking;
+  const moved = Boolean(b.replaced_by);
+  const head = moved ? 'Moved' : 'Cancelled';
+  const said = moved
+    ? 'This call was moved' + (d.next && d.next.call_at ? ' to ' + plWhen(d.next.call_at) : '') + '. The new booking has everything; nothing more to record here.'
+    : 'This call was cancelled' + (b.cancel_reason ? ': ' + String(b.cancel_reason) : '') + '. There is nothing to record.';
+  return `<div class="card pl-pad pl-outcome"><b>${esc(head)}</b><p class="muted">${esc(said)}</p>
+    ${moved ? `<div class="pl-acts"><button type="button" class="btn" onclick="plOpenBooking(${plAttr(b.replaced_by)})">Open the new booking →</button></div>` : ''}
+    ${renderPlOldEvent(b.calendar_event_id, b.call_at)}</div>`;
+}
+
+/* The Google event the Apps Script made cannot be moved or deleted from Aviance: only the
+   owner can, in Google Calendar, and deleting it there tells their calendar too. */
+function renderPlOldEvent(eventId, callAt) {
+  if (!eventId) return '';
+  const url = plEventUrl(eventId);
+  return `<p class="pl-small pl-note">Delete the old event in Google Calendar (${esc(plWhen(callAt))}). Google then takes it out of their calendar too.
+    ${url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">Open the old event</a>` : ''}</p>`;
+}
+
+/* A booking that took over from another: say so, and point at the old invite to delete. */
+function renderPlMovedNote(d) {
+  const o = d && d.replaced;
+  if (!o) return '';
+  const old = o.call_at ? plWhen(o.call_at) : 'an earlier time';
+  if (String(o.status) === 'no_show') {
+    return `<div class="card pl-pad pl-note"><p class="pl-small">${esc('Booked again after missing ' + old + '.')}</p></div>`;
+  }
+  return `<div class="card pl-pad pl-note"><p class="pl-small">${esc('Moved from ' + old + '. They got one "your call has moved" email with the new link.')}</p>${renderPlOldEvent(o.calendar_event_id, o.call_at)}</div>`;
+}
+
+/* "Running 5 / 10 / 15 min late": one tap emails the person waiting (decision 6). Shown only
+   in the half hour either side of the call. */
+function renderPlLate(b, now) {
+  if (!plLateWindow(b, now)) return '';
+  return `<div class="card pl-pad pl-late"><b>Running late?</b><p class="muted pl-small">One tap emails ${esc(String(b.email || 'them'))}: “running N minutes late, still on”, with the link. Nobody else is told.</p>
+    <div class="pl-acts">${PL_LATE_MINUTES.map((n) => `<button type="button" class="btn ghost" onclick="plMarkLate(${plAttr(b.id)},${n})">Running ${n} min late</button>`).join('')}</div></div>`;
+}
+
+/* The follow-up emails after a no-show (and any other extra email), with "They replied". */
+function renderPlFollowups(d) {
+  const b = d.booking, list = Array.isArray(d.touches) ? d.touches : [];
+  const n = b.nurture == null ? '' : String(b.nurture);
+  if (String(b.status) !== 'no_show' && !list.length) return '';
+  const rows = list.map((t) => {
+    const st = String(t.status);
+    const when = st === 'mailed' ? 'sent ' + plWhen(t.done_at || t.due_at) : st === 'queued' ? 'goes ' + plWhen(t.due_at) : st === 'stopped' ? 'stopped' : 'not sent';
+    return `<small>${esc(PL_TOUCH_WORDS[t.step] || String(t.step || ''))}</small><span>${esc(when)}</span>`;
+  }).join('');
+  const state = PL_NURTURE_WORDS[n] || (String(b.status) === 'no_show' ? 'No follow-up emails are queued for this call.' : '');
+  const canStop = String(b.status) === 'no_show' && (n === 'running' || n === 'second_noshow');
+  return `<div class="section-head pl-section"><h3>Emails to them</h3></div><div class="card pl-pad pl-touches">
+    ${state ? `<p class="muted">${esc(state)}</p>` : ''}
+    ${rows ? `<div class="pl-kv">${rows}</div>` : ''}
+    ${canStop ? `<div class="pl-acts"><button type="button" class="btn ghost" onclick="plMarkReplied(${plAttr(b.id)})">They replied</button></div>
+      <p class="muted pl-small">Replies go to the Gmail inbox, which Aviance cannot read. Press this when they answer and the rest stop.</p>` : ''}</div>`;
+}
+
+/* Move and Cancel. The time picker is filled when it is opened, from the same free times the
+   website offers. */
+function renderPlMoveCancel(b, now) {
+  const move = plCanMove(b), cancel = plCanCancel(b, now);
+  if (!move && !cancel) return '';
+  const id = b.id;
+  return `<div class="section-head pl-section"><h3>${String(b.status) === 'no_show' ? 'Book them again' : 'Change the call'}</h3></div><div class="card pl-pad pl-move">
+    <div class="pl-acts">${move ? `<button type="button" class="btn ghost" onclick="plOpenMove(${plAttr(id)})" aria-controls="plMoveBox">${String(b.status) === 'no_show' ? 'Pick a new time' : 'Move the call'}</button>` : ''}
+      ${cancel ? `<button type="button" class="btn ghost" onclick="plOpenCancel()" aria-controls="plCancelBox">Cancel the call</button>` : ''}</div>
+    ${move ? `<div id="plMoveBox" class="pl-box" style="display:none"><div class="field"><label for="plMoveAt">New time</label><select id="plMoveAt" data-tk-form><option value="">Loading the free times…</option></select></div>
+      <div class="pl-acts"><button type="button" class="btn" onclick="plMarkMove(${plAttr(id)})">Move it and tell them</button></div>
+      <p class="muted pl-small">They get one email: “your call has moved”, with a new invite and link. The times are the ones the website offers right now, shown in ${esc(String(b.timezone || 'their zone'))}.</p></div>` : ''}
+    ${cancel ? `<div id="plCancelBox" class="pl-box" style="display:none"><div class="field"><label for="plCancelWhy">Why, for your notes <span class="muted">(they do not see this)</span></label><input id="plCancelWhy" data-tk-form maxlength="300"></div>
+      <label class="pl-check"><input type="checkbox" id="plCancelTell" checked> Email them that it is cancelled, with a link to book again</label>
+      <div class="pl-acts"><button type="button" class="btn" onclick="plMarkCancel(${plAttr(id)})">Cancel the call</button><button type="button" class="btn ghost" onclick="plOpenCancel()">Keep it</button></div></div>` : ''}
+  </div>`;
 }
 
 /* ---- what a plan costs, said once, from plan_prices -------------- */
@@ -657,7 +956,7 @@ function renderPlEnquiry(d, meta) {
     : `<div class="card pl-pad"><p class="muted">They did not fill in anything beyond their name and email.</p></div>`;
 
   return head
-    + `<div class="section-head pl-section"><h3>Where it stands</h3></div>` + renderPlOutcome(d)
+    + `<div class="section-head pl-section"><h3>Where it stands</h3></div>` + renderPlOutcome(d, now)
     + `<div class="section-head pl-section"><h3>What we found out</h3>${d.research && d.research.state === 'done' ? '<span class="pill green">Brief ready</span>' : ''}</div>`
     + (typeof meta.brief === 'string' ? meta.brief : renderPlBrief(d.sections, d.research, id))
     + `<div class="section-head pl-section"><h3>What they told us</h3></div>` + answers;
@@ -820,8 +1119,9 @@ async function plMarkWon(id) {
 }
 function plMarkLost(id){ return coreOnce('pl:mark:'+id, async () => {
   const reason = plPick('plLossReason');
-  const r = await plLost(id, reason);
-  plSay(r, 'Marked lost.');
+  const back = plPick('plRevisit');
+  const r = await plLost(id, reason, back);
+  plSay(r, back ? 'Marked lost. You will be reminded to check back on ' + back + '.' : 'Marked lost.');
   if (r.ok) await plChanged(id);
   return r;
 }, typeof document !== 'undefined' ? document.activeElement : null) }
@@ -837,4 +1137,78 @@ function plMarkHeld(id){ return coreOnce('pl:mark:'+id, async () => {
   if (r.ok) await plChanged(id);
   return r;
 }, typeof document !== 'undefined' ? document.activeElement : null) }
+const plBtn = () => (typeof document !== 'undefined' ? document.activeElement : null);
+/* "Next quarter" fills the check-back day. */
+function plRevisitNextQuarter(now) {
+  const e = typeof document !== 'undefined' ? document.getElementById('plRevisit') : null;
+  const v = plNextQuarter(now);
+  if (e) e.value = v;
+  return v;
+}
+/* Open the booking a move made: the panel follows it (meetings.js redraws the open one). */
+async function plOpenBooking(id) {
+  if (!id) return false;
+  if (typeof mtOpenEvent === 'function') { await mtOpenEvent('booking:' + id); return true; }
+  if (typeof mt !== 'undefined' && mt) mt.open = 'booking:' + id;
+  await plChanged(id);
+  return true;
+}
+/* Show the time picker and fill it with the free times, on their clock. */
+async function plOpenMove(id) {
+  const doc = typeof document !== 'undefined' ? document : null;
+  const box = doc ? doc.getElementById('plMoveBox') : null, sel = doc ? doc.getElementById('plMoveAt') : null;
+  if (box) box.style.display = box.style.display === 'none' ? '' : 'none';
+  const zone = pl.one && pl.one.booking && String(pl.one.booking.id) === String(id) ? pl.one.booking.timezone : '';
+  const r = await plFreeTimes(21);
+  if (sel) {
+    sel.innerHTML = !r.ok ? `<option value="">${esc(r.error)}</option>`
+      : !r.data.length ? '<option value="">No free times in the next three weeks</option>'
+      : '<option value="">Pick the new time</option>' + r.data.map((x) => `<option value="${esc(new Date(x.starts_at).toISOString())}">${esc(plWhenIn(x.starts_at, zone) + ' · ' + plWhen(x.starts_at) + ' yours')}</option>`).join('');
+  }
+  return r;
+}
+function plOpenCancel() {
+  const box = typeof document !== 'undefined' ? document.getElementById('plCancelBox') : null;
+  if (!box) return false;
+  box.style.display = box.style.display === 'none' ? '' : 'none';
+  return box.style.display === '';
+}
+function plMarkMove(id){ return coreOnce('pl:move:'+id, async () => {
+  const at = plPick('plMoveAt');
+  if (!at) return plSay(plErr('Pick the new time first.'), '');
+  const r = await plMove(id, at);
+  const d = r.ok ? r.data || {} : {};
+  plSay(r, 'Moved to ' + (d.when || plWhen(at)) + '. They get one email with the new time and a new invite.'
+    + (d.old_invite ? ' Now delete the old event in Google Calendar.' : ''));
+  if (r.ok) await plOpenBooking(d.booking_id);
+  return r;
+}, plBtn()) }
+function plMarkCancel(id){ return coreOnce('pl:cancel:'+id, async () => {
+  const tellBox = typeof document !== 'undefined' ? document.getElementById('plCancelTell') : null;
+  const tell = tellBox ? tellBox.checked !== false : true;
+  const r = await plCancel(id, plPick('plCancelWhy'), tell);
+  const d = r.ok ? r.data || {} : {};
+  plSay(r, 'Cancelled.' + (d.told ? ' They get an email with a link to book again.' : ' Nothing was sent to them.')
+    + (d.calendar_event_id ? ' Now delete the event in Google Calendar.' : ''));
+  if (r.ok) await plChanged(id);
+  return r;
+}, plBtn()) }
+function plMarkLate(id, minutes){ return coreOnce('pl:late:'+id, async () => {
+  const r = await plLate(id, minutes);
+  plSay(r, 'Sent: running ' + Number(minutes) + ' minutes late, still on.');
+  if (r.ok) await plChanged(id);
+  return r;
+}, plBtn()) }
+function plMarkReplied(id){ return coreOnce('pl:mark:'+id, async () => {
+  const r = await plReplied(id);
+  plSay(r, 'Noted. The rest of the follow-up emails will not go.');
+  if (r.ok) await plChanged(id);
+  return r;
+}, plBtn()) }
+function plMarkReopen(id){ return coreOnce('pl:mark:'+id, async () => {
+  const r = await plReopen(id);
+  plSay(r, 'Lost is undone.');
+  if (r.ok) await plChanged(id);
+  return r;
+}, plBtn()) }
 function plForget() { Object.assign(pl, { one: null, oneId: null, oneErr: null, funnel: null, funnelErr: null, days: 30, winning: false }); }

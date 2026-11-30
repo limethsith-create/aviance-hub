@@ -1068,6 +1068,8 @@ function dgOverWords(days){
   if (n === 1) return 'yesterday';
   return n + ' days ago';
 }
+/* A number as a JavaScript argument inside an onclick: digits or null, never text. */
+function dgArgNum(v){ const n = Number(v); return v !== null && v !== undefined && v !== '' && Number.isFinite(n) ? String(Math.round(n)) : 'null'; }
 function dgCloseTable(rows, withButton){
   /* The Lock button is the last column, and at phone width the table is wider
      than the screen: the one button on Month end was cut in half at the right
@@ -1081,12 +1083,12 @@ function dgCloseTable(rows, withButton){
       '<td class="dg-amount">' + dgEsc(x.refundDue === null ? DG_DASH : dgUsd(x.refundDue)) + '</td>' +
       '<td>' + dgEsc(x.refundDue ? x.multiplierWords : DG_DASH) + '</td>' +
       '<td>' + (withButton
-        ? dgLink('Lock month ' + (x.monthNo === null ? '' : x.monthNo), "dgLockMonth('" + dgEsc(String(x.monthId || '')) + "')", true)
+        ? dgLink('Lock month ' + (x.monthNo === null ? '' : x.monthNo), "dgLockMonth('" + dgEsc(String(x.monthId || '')) + "', false, " + dgArgNum(x.refundDue) + ")", true)
         /* The reason first, then the override. The owner can always lock a month
            by hand — the engine declining to do it for him is not a veto. */
         : '<span class="dg-row-sub">' + dgEsc(x.whyNot || 'Something about this month needs a person.') + '</span> ' +
           dgLink('Open this client', "dgOpenClient('" + dgEsc(String(x.clientId || '')) + "')") + ' ' +
-          dgLink('Lock it anyway', "dgLockMonth('" + dgEsc(String(x.monthId || '')) + "')")) +
+          dgLink('Lock it anyway', "dgLockMonth('" + dgEsc(String(x.monthId || '')) + "', true, " + dgArgNum(x.refundDue) + ")")) +
       '</td></tr>').join('') +
     '</tbody></table></div>';
 }
@@ -1101,11 +1103,12 @@ function dgRenderMonthEnd(data){
     : 'Nothing closes a month on its own yet — the month-end schedule is in a database update that has not been applied. Until it is, every month on this screen waits for the button beside it.';
   const last = d.lastClose
     ? '<p class="' + (d.lastClose.ok ? 'dg-total' : 'dg-missing') + '" role="status" id="dgLastClose" tabindex="-1">' + dgEsc(d.lastClose.says) + '</p>' : '';
+  const fix = dgCorrectionsHtml(d.corrections);
   if (!months.length && !held.length) {
     return '<div class="dg-screen">' + last + '<p class="dg-none">No month has ended and is waiting to be locked.</p>' +
-      '<p class="dg-note-foot">' + dgEsc(how) + '</p>' + dgMissingLine(d.missing) + '</div>';
+      '<p class="dg-note-foot">' + dgEsc(how) + '</p>' + fix + dgMissingLine(d.missing) + '</div>';
   }
-  return '<div class="dg-screen">' + last +
+  return '<div class="dg-screen">' + last + fix +
     '<p class="dg-note-foot">' + dgEsc(how) + '</p>' +
     (months.length
       ? '<div class="dg-head"><h3>Ready to close</h3>' +
@@ -1124,6 +1127,61 @@ function dgRenderMonthEnd(data){
           : 'As they stand these would refund ' + dgUsd(d.heldRefund) + '.') + '</p>'
       : '') +
     dgMissingLine(d.missing) + '</div>';
+}
+
+/* --- locked months whose calls changed since --- */
+/* A verdict reversed after a month locked (a no-show that did show, a call
+   moved into another month) leaves the locked number and its refund wrong.
+   The database raises a task saying so, and says where the refund's money is
+   (still owed, already paid, set aside). This lists those tasks with the one
+   honest way back: correct the month, with a reason, and the refund follows
+   the calls — waived if it was still owed, raised if the month now misses, or
+   a plain task to decide if the money already went. */
+const DG_MISMATCH = /^Locked month (\d+) no longer matches its calls$/;
+async function dgCorrections(){
+  const t = await dgQuery('tasks', q => q.select('*').eq('department', 'finance'), []);
+  if (!dgGot(t)) return [];
+  const open = dgRows(t).filter(x => x && DG_MISMATCH.test(String(x.title || '')) && ['done', 'cancelled'].indexOf(String(x.status || '')) < 0);
+  if (!open.length) return [];
+  const clients = await dgAsk('fnClients');
+  const nameOf = {};
+  dgRows(clients.ok ? clients : {data: []}).forEach(c => { if (c && c.id) nameOf[c.id] = dgName(c); });
+  const out = [];
+  for (const x of open) {
+    const n = Number(DG_MISMATCH.exec(String(x.title))[1]);
+    const m = await dgQuery('client_months', q => q.select('*').eq('client_id', x.client_id).eq('month_no', n), []);
+    const row = dgRows(m)[0] || null;
+    if (!row || !row.locked_at) continue;
+    out.push({taskId: x.id, clientId: x.client_id, company: nameOf[x.client_id] || 'A client', monthNo: n, monthId: row.id, detail: String(x.detail || '')});
+  }
+  return out;
+}
+function dgCorrectionsHtml(rows){
+  const list = Array.isArray(rows) ? rows : [];
+  if (!list.length) return '';
+  return '<div class="dg-head"><h3>' + dgEsc('Locked, but its calls have changed since') + '</h3>' +
+    '<span class="dg-sub">' + dgEsc('The number these months were locked on no longer matches their calls. Correct one and its refund follows the calls; money already sent is never taken back by itself.') + '</span></div>' +
+    '<ul class="dg-list">' + list.map(x => '<li class="dg-row"><div class="dg-row-main"><b>' + dgEsc(x.company + ' — month ' + x.monthNo) + '</b>' +
+      '<span class="dg-row-sub">' + dgEsc(x.detail) + '</span></div>' +
+      '<div class="dg-row-act">' + dgLink('Correct month ' + x.monthNo + '…', "dgRelock('" + dgEsc(String(x.monthId || '')) + "', " + dgArgNum(x.monthNo) + ")", true) + '</div></li>').join('') +
+    '</ul>';
+}
+async function dgRelock(monthId, monthNo){
+  if (!monthId) return;
+  if (!dgHas('fnRelockMonth')) { if (dgHas('toast')) toast('The money side is not loaded, so nothing was corrected.'); return; }
+  const why = typeof prompt === 'function'
+    ? prompt('Correct month ' + (monthNo || '') + ' to match its calls? Its refund follows: waived if it is still owed, raised if the month now misses. Say why — the client may ask.') : null;
+  if (why == null || String(why).trim() === '') { if (dgHas('toast')) toast('Left alone.'); return; }
+  const r = await dgAsk('fnRelockMonth', monthId, why);
+  const m = r.ok ? (r.data || {}) : null;
+  const says = r.ok
+    ? 'Month ' + (m.month_no || monthNo || '') + ' corrected: ' + dgShow(m.calls_delivered) + ' of ' + dgShow(m.calls_promised) + ', ' +
+      (m.verdict === 'hit' ? 'a hit.' : 'missed, ' + dgUsd(m.refund_due) + ' owed.') + ' Anything already paid out is on your tasks to decide.'
+    : r.error;
+  dg.lastClose = {ok: !!r.ok, says};
+  if (dgHas('toast')) toast(says);
+  await dgMount('monthEnd');
+  dgFocusSaid();
 }
 
 /* ---- the three screens, as the hub draws them --------------------- */
@@ -1160,7 +1218,8 @@ async function dgMount(screen){
       dgPaint(dgRenderFriday(r.ok ? r.data : {drafts: [], missing: ['this week\'s drafts']}));
     } else if (dg.screen === 'monthEnd') {
       const r = await dgMonthClose();
-      dgPaint(dgRenderMonthEnd(Object.assign({}, r.ok ? r.data : {months: [], missing: ['the month standings']}, {lastClose: dg.lastClose})));
+      const fix = await dgCorrections();
+      dgPaint(dgRenderMonthEnd(Object.assign({}, r.ok ? r.data : {months: [], missing: ['the month standings']}, {lastClose: dg.lastClose, corrections: fix})));
     } else {
       const r = await dgHome();
       if (r.ok) { dg.needs = dgNeedsCount(r.data); dg.needsAt = Date.now(); }
@@ -1216,8 +1275,23 @@ function dgFocusSaid(){
   const el = document.getElementById('dgLastClose');
   if (el && typeof el.focus === 'function') { try { el.focus({preventScroll: true}); } catch (e) { /* nothing to focus */ } }
 }
-async function dgLockMonth(monthId){
+/* Locking a SHORT month raises its refund, and a refund can never be raised a
+   second time; "Lock it anyway" also overrides a hold the engine put there for
+   money reasons. Either way it is asked once, plainly, with the figure.
+   A month that hit raises nothing and is not asked about. Pure. */
+function dgLockQuestion(anyway, refund){
+  const n = Number(refund);
+  const known = refund !== null && refund !== undefined && Number.isFinite(n);
+  if (!anyway && known && n <= 0) return '';
+  return (anyway ? 'Lock this month anyway, past what it is waiting on? ' : 'Lock this month? ') +
+    (known && n > 0 ? 'It came up short, so a ' + dgUsd(n) + ' refund is raised now'
+                    : known ? 'It met its number, so no refund is raised' : 'If it came up short, its refund is raised now') +
+    (known && n <= 0 ? '.' : ' — taken first off anything they still owe us — and it can never be raised a second time, even if a call is answered later or the invoice was never paid.');
+}
+async function dgLockMonth(monthId, anyway, refund){
   if (!monthId) return;
+  const ask = dgLockQuestion(!!anyway, refund);
+  if (ask && typeof confirm === 'function' && !confirm(ask)) { if (dgHas('toast')) toast('Left alone.'); return; }
   /* One press per month. A second click while the first is still going used to
      run the whole close again beside it — see fnCloseMonth for what that opened. */
   const key = String(monthId);
@@ -1227,9 +1301,9 @@ async function dgLockMonth(monthId){
     if (dgHas('fnCloseMonth')) {
       const c = await dgAsk('fnCloseMonth', monthId);
       /* SAY WHAT ACTUALLY HAPPENED. fnCloseMonth answers ok with a sentence in
-         `says` for every outcome, and several of them are refusals: a 3-month
-         term reaching month four ("nothing has been raised"), a client who has
-         left ("no new month was opened"), an invoice that could not be raised.
+         `says` for every outcome, and several of them are refusals: a client who
+         has left ("no new month was opened"), an invoice that could not be raised,
+         a next month that was already opened by the hourly job.
          This used to throw that sentence away and announce "the next month is
          opened and invoiced" for all of them — on the one screen where the owner
          needs to know whether a client is still being billed. The sentence is

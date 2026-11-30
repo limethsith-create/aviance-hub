@@ -68,6 +68,8 @@ const pct = {
   /* "blind": the database has no rule yet that lets a client read this, so an
      empty answer means "we cannot see", not "there is nothing". See pctBlind. */
   monthBlind: false, callsBlind: false,
+  /* "That one shouldn't count": which call's form is open, and what came back */
+  dispute: { open: '', busy: false, err: '', said: {} },
 };
 
 /* The one escape, from core.js: strict, five characters, the single quote among them. */
@@ -204,6 +206,12 @@ function pctMonthNorm(m, j, now){
     band: 'none', rate: null,
     starts: starts ? pctKey(starts) : '', ends: ends ? pctKey(ends) : '',
     launch: jn.launch, toLaunch: jn.days, live: jn.live, label: x ? String(x.plan_label || '') : '',
+    /* Whether the month is settled. Only portal_month() and a row read with
+       locked_at say so; an answer without the field cannot tell, and keeps the
+       old reading. */
+    knowsLock: !!x && Object.prototype.hasOwnProperty.call(x, 'locked_at'),
+    locked: !!(x && x.locked_at), refund: x ? Math.max(0, Math.round(pctNum(x.refund_due))) : 0,
+    awaiting: x ? Math.max(0, Math.round(pctNum(x.awaiting))) : 0,
   };
   if (!x || !starts || !ends || promised <= 0) return out;
   if (today < starts) {                       /* bought, not started */
@@ -243,7 +251,11 @@ function pctMonthNorm(m, j, now){
   out.pace = out.left > 0 && out.daysLeft > 0 ? out.daysLeft / out.left : 0;
   if (delivered >= promised) out.state = 'met';
   /* "Refund due" is a promise of money. It is said once the month is genuinely
-     over and short — never on the last day, while a call can still land. */
+     over and short — never on the last day, while a call can still land — AND
+     settled: the month-end engine holds a month that still has calls nobody has
+     answered, or an open dispute, and it may yet lock as met. Until it is
+     locked the client reads "final count", not a refund that may never come. */
+  else if (over && out.knowsLock && !out.locked) out.state = 'closing';
   else if (over) out.state = 'short';
   /* "behind" only once a whole call behind the straight line: a client should
      never be told they are behind on a rounding error. */
@@ -252,11 +264,15 @@ function pctMonthNorm(m, j, now){
   return out;
 }
 
-const PCT_STAMP = { met: 'Guarantee met', ontrack: 'On track', behind: 'Behind', short: 'Refund due', before: '' };
+const PCT_STAMP = { met: 'Guarantee met', ontrack: 'On track', behind: 'Behind', short: 'Refund due', closing: 'Final count', before: '' };
 
 function pctStandingNote(n){
   if (n.state === 'met') return 'Your guarantee for this month is met. Every call after this is yours on top.';
-  if (n.state === 'short') return 'This month closed under the number. Your refund is being worked out and we will write to you about it — you do not have to ask.';
+  if (n.state === 'short') return 'This month closed under the number' +
+    (n.locked && n.refund > 0 ? ', so we owe you a refund of $' + n.refund.toLocaleString('en-US') + '.' : '.') +
+    ' We will write to you about it — you do not have to ask.';
+  if (n.state === 'closing') return 'Month ' + n.monthNo + ' ended on ' + pctDate(n.ends) + '. We are confirming the last ' +
+    (n.awaiting === 1 ? 'call' : 'calls') + ' now; your final count is settled within a few days, and if it is short, the refund shows here.';
   if (n.state === 'behind') return n.left + (n.left === 1 ? ' more call' : ' more calls') + ' to go and ' +
     (n.daysLeft === 0 ? 'today is the last day' : n.daysLeft + (n.daysLeft === 1 ? ' day' : ' days') + ' left') + '. We are behind our own pace and are pushing volume on the angles that are replying.';
   if (n.state === 'ontrack') return n.left + (n.left === 1 ? ' more call' : ' more calls') + ' to go, about one every ' + Math.max(1, Math.round(n.pace)) + (Math.round(n.pace) === 1 ? ' day' : ' days') + ' from here.';
@@ -269,6 +285,7 @@ function pctStandingHtml(month, opts){
   const n = month && month.state ? month : pctMonthNorm(null, null, o.now);
   if (n.have) {
     const red = n.state === 'behind' || n.state === 'short';
+    /* the same words as the Calls tab: this number is the calls that COUNTED */
     const stamp = PCT_STAMP[n.state] || '';
     const tick = Math.max(0, Math.min(100, Math.round((n.elapsed / Math.max(1, n.total)) * 100)));
     return '<section class="pcg' + (red ? ' pcg-off' : '') + (n.state === 'met' ? ' pcg-met' : '') + '" aria-label="This month against your guarantee">' +
@@ -277,7 +294,7 @@ function pctStandingHtml(month, opts){
         '<p class="pcg-rule" aria-hidden="true"></p>' +
         '<div class="pcg-row">' +
           '<p class="pcg-fig"><b><em>' + pctEsc(pctFig(n.delivered)) + '</em> <i>of</i> ' + pctEsc(pctFig(n.promised)) + '</b>' +
-            '<span>booked calls</span></p>' +
+            '<span>calls that counted</span></p>' +
           /* a month that is over does not have "0 days left": it ended, on a date */
           (n.over ? '<p class="pcg-fig pcg-days pcg-fig-words"><b>Ended</b><span>' + pctEsc(pctDate(n.ends)) + '</span></p>'
             : '<p class="pcg-fig pcg-days"><b>' + pctEsc(pctFig(n.daysLeft)) + '</b><span>' + (n.daysLeft === 1 ? 'day left' : 'days left') + '</span></p>') +
@@ -555,7 +572,13 @@ function pctCampaignHtml(data, month, opts){
 
 /* portal_calls' answer -> the list. Scoped, sorted soonest first for what is
    still to come and most recent first for what has been. Pure.
-   Nothing internal travels: no email address, no dispute note. */
+   Nothing internal travels: no email address, no dispute note.
+
+   A call that has been and gone is only a no-show once somebody has SAID so.
+   `happened` is false both for a no-show and for a call nobody has answered yet,
+   so the answer is read from `answered` / `verdict_at`: without one, the call is
+   "Awaiting". Stamping every unanswered call "No show" told a client a minute
+   after the call ended that their prospect had not come. */
 function pctCallsNorm(data, clientId, now){
   const d = data && typeof data === 'object' ? data : {};
   const at = now instanceof Date ? now : new Date();
@@ -563,8 +586,19 @@ function pctCallsNorm(data, clientId, now){
     const when = r.booked_for ? new Date(r.booked_for) : null;
     const good = when && !isNaN(when) ? when : null;
     const past = good ? good.getTime() < at.getTime() : false;
-    const happened = r.happened === true ? true : r.happened === false ? false : null;
-    const state = happened === true ? 'held' : !past ? 'soon' : happened === false ? 'noshow' : 'unknown';
+    const happened = r.happened === true;
+    const answered = r.answered === true || (r.answered == null && r.verdict_at != null) || happened;
+    const dispute = String(r.dispute || r.dispute_status || 'none');
+    const icp = r.matched_icp !== false;
+    const counts = r.counts === true || (r.counts == null && happened && icp && dispute !== 'upheld');
+    const state = dispute === 'raised' ? 'review'
+      : dispute === 'upheld' ? 'upheld'
+      : !past && !answered ? 'soon'
+      : !answered ? 'unknown'
+      : !happened ? 'noshow'
+      : counts ? 'counted'
+      : !icp ? 'notdm'
+      : 'held';
     return {
       id: String(r.id == null ? '' : r.id),
       who: String(r.who || r.prospect_name || r.guest_name || 'A prospect'),
@@ -572,25 +606,57 @@ function pctCallsNorm(data, clientId, now){
       company: String(r.company || r.prospect_company || r.lead_company || ''),
       at: good ? good.toISOString() : '',
       sort: good ? good.getTime() : 0,
-      state, counts: r.counts !== false, icp: r.matched_icp === true,
+      state, counts, icp, dispute,
+      /* only a call that counted can be disputed, and only once */
+      canDispute: state === 'counted' && dispute === 'none',
     };
   }).filter(r => r.sort > 0);
   const soon = rows.filter(r => r.state === 'soon').sort((a, b) => a.sort - b.sort);
   const been = rows.filter(r => r.state !== 'soon').sort((a, b) => b.sort - a.sort);
-  const held = been.filter(r => r.state === 'held').length;
+  const turned = ['counted', 'notdm', 'held', 'review'];
+  const held = been.filter(r => turned.indexOf(r.state) >= 0).length;
+  const counted = been.filter(r => r.state === 'counted' || r.state === 'review').length;
   const noshow = been.filter(r => r.state === 'noshow').length;
-  return { soon, been, all: rows, held, noshow, total: rows.length, any: rows.length > 0 };
+  const owed = been.filter(r => r.state === 'noshow' || r.state === 'notdm' || r.state === 'upheld').length;
+  const waiting = been.filter(r => r.state === 'unknown').length;
+  return { soon, been, all: rows, held, counted, noshow, owed, waiting, total: rows.length, any: rows.length > 0 };
 }
 
-const PCT_CALL_STAMP = { held: 'Turned up', noshow: 'No show', soon: 'Booked', unknown: 'Awaiting' };
+const PCT_CALL_STAMP = { counted: 'Counted', held: 'Turned up', notdm: 'Didn’t count', noshow: 'No-show',
+  soon: 'Booked', unknown: 'Awaiting', review: 'Under review', upheld: 'Didn’t count' };
+/* the line under a call that did not count, in the words the client is owed */
+const PCT_CALL_WHY = {
+  noshow: 'Didn’t count — we owe you another.',
+  notdm: 'They turned up, but weren’t a decision-maker, so it didn’t count — we owe you another.',
+  held: 'They turned up, but it didn’t count towards your number.',
+  unknown: 'We are confirming whether they turned up. Until we say, it does not count.',
+  review: 'You told us this one should not count. We are looking at it, and your month will not close until we answer.',
+  upheld: 'You were right: it doesn’t count, and we owe you another.',
+};
 
-function pctCallRowHtml(r){
+/* One call. `o.dispute` is {open, busy, err, said} for the "shouldn't count" form. Pure. */
+function pctCallRowHtml(r, o){
   const when = typeof pcWhen === 'function' ? pcWhen(r.at) : '';
+  const dz = (o && o.dispute) || {};
+  const said = dz.said && dz.said[r.id] ? dz.said[r.id] : '';
+  const why = said || PCT_CALL_WHY[r.state] || '';
+  const open = r.canDispute && !said && dz.open === r.id;
   return '<li class="pctl-row pctl-' + r.state + '">' +
     '<p class="pctl-when">' + pctEsc(when || '') + '</p>' +
     '<p class="pctl-who">' + pctEsc(r.who) + '</p>' +
     '<p class="pctl-co">' + pctEsc([r.title, r.company].filter(Boolean).join(' · ')) + '</p>' +
     '<p class="pctl-stamp">' + pctEsc(PCT_CALL_STAMP[r.state] || '') + '</p>' +
+    (why ? '<p class="pctl-why">' + pctEsc(why) + '</p>' : '') +
+    (r.canDispute && !said && !open
+      ? '<p class="pctl-act"><button type="button" class="pctl-dispute" data-pc-act="callDispute" data-call="' + pctEsc(r.id) + '">That one shouldn’t count</button></p>' : '') +
+    (open
+      ? '<div class="pctl-form">' +
+          '<label class="pc-tag" for="pctDisputeWhy">Why shouldn’t it count?</label>' +
+          '<textarea id="pctDisputeWhy" rows="3" maxlength="600" placeholder="For example: they were not the decision-maker, or not on our agreed list."></textarea>' +
+          (dz.err ? '<p class="pctl-err" role="alert">' + pctEsc(dz.err) + '</p>' : '') +
+          '<p class="pctl-act"><button type="button" class="pctl-send" data-pc-act="callDisputeSend" data-call="' + pctEsc(r.id) + '"' + (dz.busy ? ' disabled' : '') + '>' + (dz.busy ? 'Sending' : 'Send it to us') + '</button>' +
+          ' <button type="button" class="pctl-dispute" data-pc-act="callDisputeCancel">Cancel</button></p>' +
+        '</div>' : '') +
   '</li>';
 }
 
@@ -625,22 +691,30 @@ function pctCallsEmptyHtml(month, opts){
   '</section>';
 }
 
-/* The Calls tab. Pure. */
+/* The Calls tab. Pure. Its number is the standing line's number: both are the
+   month's calls_delivered (portal_month), so the two can never disagree. */
 function pctCallsHtml(data, month, opts){
   const o = opts || {};
   const c = data && data.all ? data : null;
   if (!c || !c.any) return pctCallsEmptyHtml(month, o);
+  const n = month && month.state ? month : null;
   const head = c.soon.length
     ? (c.soon.length === 1 ? 'One call coming up' : c.soon.length + ' calls coming up')
     : 'No calls on the books right now';
+  const tally = n && n.promised > 0
+    ? n.delivered + ' of ' + n.promised + ' counted towards month ' + n.monthNo + '.'
+    : c.counted + (c.counted === 1 ? ' call has' : ' calls have') + ' counted so far.';
+  const lede = tally + ' A call counts when someone on your agreed list turns up. A no-show doesn’t count, so we book you another in its place.' +
+    (c.owed ? ' ' + (c.owed === 1 ? 'We owe you one more' : 'We owe you ' + c.owed + ' more') + ' for the calls below that didn’t count.' : '');
+  const row = (r) => pctCallRowHtml(r, o);
   return '<section class="pctp" aria-label="Your booked calls">' +
     '<header class="pctp-head"><p class="pc-tag">Booked calls</p>' +
       '<p class="pctp-rule" aria-hidden="true"></p>' +
       '<h2 class="pctp-h">' + pctEsc(head) + '</h2>' +
-      '<p class="pctp-lede">' + pctEsc(c.held + (c.held === 1 ? ' call has' : ' calls have') + ' been held' + (c.noshow ? ', ' + c.noshow + ' did not turn up' : '') + '. A no-show does not count against your guarantee.') + '</p>' +
+      '<p class="pctp-lede">' + pctEsc(lede) + '</p>' +
     '</header>' +
-    (c.soon.length ? '<h3 class="pctl-h pc-tag">Coming up</h3><ul class="pctl">' + c.soon.map(pctCallRowHtml).join('') + '</ul>' : '') +
-    (c.been.length ? '<h3 class="pctl-h pc-tag">Been and gone</h3><ul class="pctl">' + c.been.map(pctCallRowHtml).join('') + '</ul>' : '') +
+    (c.soon.length ? '<h3 class="pctl-h pc-tag">Coming up</h3><ul class="pctl">' + c.soon.map(row).join('') + '</ul>' : '') +
+    (c.been.length ? '<h3 class="pctl-h pc-tag">Been and gone</h3><ul class="pctl">' + c.been.map(row).join('') + '</ul>' : '') +
   '</section>';
 }
 
@@ -762,6 +836,17 @@ const PCT_CSS = `
 .pctl-soon .pctl-stamp{border-color:#0A0A0C;color:#0A0A0C}
 .pctl-noshow .pctl-stamp{border-color:var(--pc-red-text,#C42408);color:var(--pc-red-text,#C42408)}
 .pctl-noshow .pctl-who{color:var(--pc-grey,#63636A)}
+.pctl-counted .pctl-stamp{border-color:#0A0A0C;color:#0A0A0C}
+.pctl-notdm .pctl-stamp,.pctl-upheld .pctl-stamp{border-color:var(--pc-red-text,#C42408);color:var(--pc-red-text,#C42408)}
+.pctl-review .pctl-stamp{border-color:#0A0A0C;color:#0A0A0C;border-style:dashed}
+.pctl-why{grid-column:1 / -1;margin:6px 0 0;font-size:14px;line-height:1.5;color:#0A0A0C}
+.pctl-act{grid-column:1 / -1;margin:8px 0 0}
+.pctl-dispute,.pctl-send{min-height:44px;padding:0;border:0;background:none;font:inherit;font-size:14px;text-decoration:underline;color:#0A0A0C;cursor:pointer}
+.pctl-send{padding:0 16px;border:2px solid #0A0A0C;text-decoration:none;font-weight:700}
+.pctl-send[disabled]{opacity:.6;cursor:default}
+.pctl-form{grid-column:1 / -1;margin:10px 0 0;display:flex;flex-direction:column;gap:6px}
+.pctl-form textarea{width:100%;box-sizing:border-box;font:inherit;font-size:16px;padding:10px;border:2px solid var(--pc-line,#DCDCE0)}
+.pctl-err{margin:0;font-size:14px;color:var(--pc-red-text,#C42408)}
 
 /* ---- an empty tab: the one that matters most ---- */
 .pcte{max-width:46ch}
@@ -888,7 +973,7 @@ function pctPaintAll(){
     : pct.campaignAt ? pctCampaignHtml(pct.campaign, m) : (pct.tab === 'campaign' ? pctWaitHtml() : '');
   if (campaign !== pct.campaignDrawn) pct.campaignDrawn = pctPut('pcCampaign', campaign, pct.campaignDrawn);
   const calls = pct.callsFailed ? pctFailHtml('your booked calls')
-    : pct.callsAt ? pctCallsHtml(pct.calls, m, { blind: pct.callsBlind }) : (pct.tab === 'calls' ? pctWaitHtml() : '');
+    : pct.callsAt ? pctCallsHtml(pct.calls, m, { blind: pct.callsBlind, dispute: pct.dispute }) : (pct.tab === 'calls' ? pctWaitHtml() : '');
   if (calls !== pct.callsDrawn) pct.callsDrawn = pctPut('pcCalls', calls, pct.callsDrawn);
 }
 
@@ -1022,7 +1107,7 @@ function pctClientId(){
 async function pctLoadMonth(ctx, clientId){
   return pctAsk(ctx, 'portal_month', {}, async () => {
     const rows = await pctRows(ctx && ctx.sb, 'client_months',
-      'client_id,month_no,starts_on,ends_on,calls_promised,calls_delivered', clientId,
+      'client_id,month_no,starts_on,ends_on,calls_promised,calls_delivered,locked_at,refund_due', clientId,
       (q) => q.order('month_no', { ascending: false }));
     const mine = pctMine(rows, clientId);
     if (!mine.length) return null;
@@ -1060,7 +1145,7 @@ async function pctLoadCalls(ctx, clientId){
        different tables; neither waits on the other. */
     const [calls, threads] = await Promise.all([
       pctRows(sb, 'qualified_calls',
-        'id,client_id,prospect_name,prospect_company,booked_for,happened,happened_at,matched_icp,counts', clientId,
+        'id,client_id,prospect_name,prospect_company,booked_for,happened,happened_at,matched_icp,counts,verdict_at,dispute_status', clientId,
         (q) => q.order('booked_for', { ascending: false })),
       /* a prospect's title, where the thread that booked the call carries one */
       pctRows(sb, 'outreach_threads', 'client_id,lead_name,lead_company,lead_title', clientId),
@@ -1171,6 +1256,32 @@ async function pctMount(ctx){
   }
 }
 
+/* One dispute, once. The database checks that the call is the signed-in
+   client's own and that it counted (portal_call_dispute). */
+async function pctSendDispute(el, ctx){
+  const id = el && el.getAttribute ? String(el.getAttribute('data-call') || '') : '';
+  if (!id || pct.dispute.busy) return { ok: false };
+  const box = typeof document !== 'undefined' && document.getElementById ? document.getElementById('pctDisputeWhy') : null;
+  const why = String((box && box.value) || '').trim();
+  if (why.length < 3) { pct.dispute.err = 'Tell us in a few words why it should not count.'; pctPaintAll(); return { ok: false }; }
+  if (!ctx || typeof ctx.rpc !== 'function') return { ok: false };
+  pct.dispute.busy = true; pct.dispute.err = ''; pctPaintAll();
+  let r;
+  try { r = await ctx.rpc('portal_call_dispute', { p_call: id, p_reason: why.slice(0, 600) }); }
+  catch (e) { r = { ok: false, error: 'That did not reach us. Try again in a moment.' }; }
+  pct.dispute.busy = false;
+  if (r && r.ok) {
+    pct.dispute.said[id] = String((r.data && r.data.said) || 'Thanks — we have it, and will answer you here in Chat.');
+    pct.dispute.open = '';
+    pct.callsAt = 0;                      /* read the list again: it now says "Under review" */
+    pctPaintAll();
+    return pctMount(ctx).then(() => r, () => r);
+  }
+  pct.dispute.err = String((r && r.error) || 'That did not go through. Try again, or tell us in Chat.');
+  pctPaintAll();
+  return r || { ok: false };
+}
+
 if (typeof window !== 'undefined') {
   const P = window.PC || (window.PC = { cards: {}, actions: {}, mounts: [] });
   P.mounts = P.mounts || []; P.actions = P.actions || {};
@@ -1182,6 +1293,20 @@ if (typeof window !== 'undefined') {
     const b = box && box.querySelector ? box.querySelector('.pct-toggle') : null;
     if (b && b.focus) b.focus();
   };
+  /* "That one shouldn't count": open the form under that call, send it once
+     (a write is never retried), and say what came back. */
+  P.actions.callDispute = function(el){
+    const id = el && el.getAttribute ? String(el.getAttribute('data-call') || '') : '';
+    pct.dispute.open = id; pct.dispute.err = '';
+    pctPaintAll();
+    const box = typeof document !== 'undefined' && document.getElementById ? document.getElementById('pctDisputeWhy') : null;
+    if (box && box.focus) box.focus();
+  };
+  P.actions.callDisputeCancel = function(){
+    pct.dispute.open = ''; pct.dispute.err = '';
+    pctPaintAll();
+  };
+  P.actions.callDisputeSend = function(el, ctx){ return pctSendDispute(el, ctx); };
   /* "Try again" on a panel that could not load: forget the back-off and ask now,
      so a client who is looking at the failure has a way out other than reloading. */
   P.actions.trackerRetry = function(el, ctx){

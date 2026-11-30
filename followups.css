@@ -1,0 +1,96 @@
+/* ===================== AVIANCE OS — follow-ups after a cold call (followups.js) =====================
+   Same house as prospects.css: hairline stacks, mono figures and labels, one red thing per
+   screenful — here, the warm list, because those are the people to ring. Every value is a
+   theme.css variable, so light and dark both work and no colour is new. */
+
+.fu { display: grid; gap: var(--s4); }
+.fu-pad { padding: var(--s4); }
+.fu-note { margin: 0; font-size: var(--fs-small); color: var(--muted); line-height: 1.5; }
+.fu-dim { color: var(--muted); }
+.fu-err { color: var(--red); font-size: var(--fs-small); margin: 0; }
+.fu-fig { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.fu-eyebrow {
+  margin: 0 0 var(--s3); padding-bottom: var(--s2); position: relative;
+  font-family: var(--mono); font-size: var(--fs-min); font-weight: 500;
+  text-transform: uppercase; letter-spacing: .16em; color: var(--muted);
+}
+.fu-eyebrow::after { content: ""; position: absolute; left: 0; bottom: 0; width: 24px; height: 2px; background: var(--brand); }
+
+/* ---- warm: the one red block ---- */
+.fu-warm { padding: var(--s4); border-left: 3px solid var(--red); }
+.fu-warm-none { border-left-color: var(--border-strong); }
+.fu-warm-list { list-style: none; margin: var(--s3) 0 0; padding: 0; display: grid; }
+.fu-warm-row {
+  display: grid; grid-template-columns: minmax(160px, 1.2fr) minmax(140px, 1fr) minmax(160px, 1fr) auto;
+  gap: var(--s3); align-items: center; padding: var(--s3) 0; border-top: 1px solid var(--border);
+}
+.fu-warm-what { font-size: var(--fs-small); }
+.fu-warm-what b { color: var(--red); }
+.fu-mail { font-family: var(--mono); font-size: var(--fs-small); color: var(--text); word-break: break-all; }
+
+.fu-who { display: grid; gap: 2px; }
+.fu-who small, .fu-row small { display: block; font-size: var(--fs-min); }
+.fu-ended { color: var(--muted); font-style: italic; }
+
+/* ---- one status, as a stamp ---- */
+.fu-status {
+  display: inline-block; font-family: var(--mono); font-size: var(--fs-min); font-weight: 600;
+  letter-spacing: .06em; text-transform: uppercase; padding: 3px 7px; border: 1px solid var(--border-strong);
+  border-radius: var(--r-xs); color: var(--muted); white-space: nowrap;
+}
+.fu-s-replied { background: var(--green-bg); color: var(--green); border-color: var(--green); }
+.fu-s-booked  { background: var(--text); color: var(--surface); border-color: var(--text); }
+.fu-s-read    { background: var(--red-bg); color: var(--red); border-color: var(--red); }
+.fu-s-sent    { color: var(--text); }
+
+/* ---- start ---- */
+.fu-start-bar { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: center; }
+.fu-form { padding: var(--s4); display: grid; gap: var(--s3); }
+.fu-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: var(--s3); }
+.fu-field { display: grid; gap: var(--s1); }
+.fu-wide { grid-column: 1 / -1; }
+.fu-field > span, .fu-tpls legend {
+  font-family: var(--mono); font-size: var(--fs-min); text-transform: uppercase; letter-spacing: .12em; color: var(--muted);
+}
+.fu-field input, .fu-field select {
+  font: inherit; font-size: var(--fs-base); color: var(--text); background: var(--surface);
+  border: 1px solid var(--border-strong); border-radius: var(--r-xs); padding: 7px 9px; min-height: 36px;
+}
+.fu-field input:focus-visible, .fu-field select:focus-visible { outline: none; box-shadow: var(--ring-soft); border-color: var(--brand); }
+.fu-tpls { border: 0; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: var(--s2); }
+.fu-tpls legend { margin-bottom: var(--s2); }
+.fu-tpl {
+  display: grid; gap: 2px; padding: var(--s3); border: 1px solid var(--border-strong); border-radius: var(--r-xs);
+  cursor: pointer; position: relative;
+}
+.fu-tpl input { position: absolute; opacity: 0; pointer-events: none; }
+.fu-tpl small { color: var(--muted); font-size: var(--fs-small); line-height: 1.45; }
+.fu-tpl.on { border-color: var(--brand); box-shadow: inset 0 0 0 1px var(--brand); }
+.fu-tpl:focus-within { box-shadow: var(--ring-soft); }
+.fu-form-btns { display: flex; flex-wrap: wrap; gap: var(--s2); }
+
+.fu-preview { display: grid; gap: var(--s3); grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+.fu-pv { border: 1px solid var(--border); border-radius: var(--r-xs); padding: var(--s3); background: var(--surface-2); }
+.fu-pv header { display: flex; justify-content: space-between; gap: var(--s2); font-size: var(--fs-min); color: var(--muted); }
+.fu-pv h5 { margin: var(--s2) 0; font-size: var(--fs-base); }
+.fu-pv pre { margin: 0; white-space: pre-wrap; word-break: break-word; font: inherit; font-size: var(--fs-small); line-height: 1.55; }
+
+/* ---- the list ---- */
+.fu-tablecard { padding: 0; overflow: hidden; }
+.fu-scroll { overflow-x: auto; }
+.fu-table { width: 100%; border-collapse: collapse; font-size: var(--fs-small); }
+.fu-table th {
+  text-align: left; font-family: var(--mono); font-size: var(--fs-min); font-weight: 500; text-transform: uppercase;
+  letter-spacing: .12em; color: var(--muted); padding: var(--s2) var(--s3); border-bottom: 1px solid var(--border-strong);
+}
+.fu-table td { padding: var(--s3); border-bottom: 1px solid var(--border); vertical-align: top; }
+.fu-table tr:last-child td { border-bottom: 0; }
+.fu-actions { display: flex; flex-wrap: wrap; gap: var(--s1); align-items: center; justify-content: flex-end; }
+.fu-btn { min-height: 30px; padding: 4px 10px; font-size: var(--fs-small); }
+.fu-link { font-size: var(--fs-small); color: var(--muted); text-decoration: underline; padding: 4px 6px; }
+.fu-link:hover { color: var(--text); }
+
+@media (max-width: 760px) {
+  .fu-warm-row { grid-template-columns: 1fr; gap: var(--s1); }
+  .fu-actions { justify-content: flex-start; }
+}
