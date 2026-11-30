@@ -93,7 +93,7 @@ function dgGot(res){ return !!(res && res.ok); }
 
 /* ---- numbers and words -------------------------------------------- */
 
-function dgNum(v){ const n = Number(v); return Number.isFinite(n) ? n : 0; }
+const dgNum = coreNum;
 function dgInt(v){ return Math.round(dgNum(v)); }
 function dgFmt(v){ return dgInt(v).toLocaleString('en-US'); }
 /* A number we have, or a dash when the source could not answer. */

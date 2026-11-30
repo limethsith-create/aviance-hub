@@ -113,20 +113,26 @@ async function ptAddPerson(clientId, fields){
 }
 
 /* Exactly one primary person per client. Enforced here, in this one function:
-   everyone else is taken off first, then this person is set. */
+   this person is set FIRST, then everyone else is taken off. The other way round
+   (everyone off, then this one on) left the client with NO primary contact
+   whenever the second write did not happen — a dropped connection between the
+   two, or a "Make primary" pressed on a person another tab had already removed,
+   which took the primary off everyone and then said "not on this client". Set
+   first, a failure part-way leaves two primaries for a moment, and the next
+   press settles it; nobody is ever left with none. */
 async function ptSetPrimary(clientId, personId){
   if (!ptCanSee(clientId)) return ptDenied();
   if (!personId) return ptErr('Pick a person first.');
-
-  const off = await ptRun(() => ptSb().from('client_people').update({is_primary:false})
-    .eq('client_id', clientId).neq('id', personId).select('id'), []);
-  if (!off.ok) return off;
 
   const on = await ptRun(() => ptSb().from('client_people').update({is_primary:true})
     .eq('client_id', clientId).eq('id', personId).select(), []);
   if (!on.ok) return on;
   const rows = Array.isArray(on.data) ? on.data : (on.data ? [on.data] : []);
   if (!rows.length) return ptErr('That person is not on this client.');
+
+  const off = await ptRun(() => ptSb().from('client_people').update({is_primary:false})
+    .eq('client_id', clientId).neq('id', personId).select('id'), []);
+  if (!off.ok) return off;
   return ptOk(rows[0]);
 }
 

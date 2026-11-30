@@ -16,8 +16,6 @@
 .pr-eyebrow::after {
   content: ""; position: absolute; left: 0; bottom: 0; width: 24px; height: 2px; background: var(--brand);
 }
-.pr-head { display: grid; gap: var(--s1); }
-.pr-head h3 { margin: 0; font-size: var(--fs-h2); font-weight: 700; letter-spacing: -.02em; }
 .pr-dim { color: var(--muted); }
 .pr-note { margin: 0; font-size: var(--fs-small); color: var(--muted); }
 .pr-err { color: var(--red); }

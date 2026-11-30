@@ -1414,7 +1414,12 @@ async function cbOpenAdd(bookingId){
   if (typeof openModal === 'function') openModal(html);
   return html;
 }
-async function cbSaveAdd(){
+/* One press, one client. "Add them" reads the plans and the booking before it
+   writes, so a double click had time to make the same company twice — two rows
+   in the book, and later two invoices for one client. coreOnce hands a second
+   press the first press's answer. */
+function cbSaveAdd(){ return coreOnce('cb:add', cbSaveAddOnce); }
+async function cbSaveAddOnce(){
   cbShowErr('cbAddErr', '');
   const r = await cbAddClient({
     bookingId: cbField('cbAddBooking'), company: cbField('cbAddCo'),

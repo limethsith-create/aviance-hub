@@ -63,7 +63,7 @@ const visitor = (over = {}) => ({
 test('live.js uses core.js by identity, like every other screen', () => {
   const { run } = shell();
   for (const [ours, theirs] of [['lvOk', 'coreOk'], ['lvErr', 'coreErr'],
-    ['lvEsc', 'coreEsc'], ['lvAgo', 'coreAgo']]) {
+    ['lvEsc', 'coreEsc']]) {
     assert.equal(run(ours + ' === ' + theirs), true, ours + ' is ' + theirs);
   }
 });

@@ -418,10 +418,6 @@ function stShowPay(r){
   if(!r.ok){ el.innerHTML=`<p class="st-err">${esc(r.error)}</p>`; return }
   el.innerHTML=stRenderPay(r.data);
 }
-async function stLoadPay(){
-  const el=document.getElementById('stPay'); if(!el)return;
-  stShowPay(await stPay());
-}
 function stSubmitPay(){ return coreOnce('st:pay', async () => {
   const msg=document.getElementById('stPayMsg'); if(msg)msg.textContent='Saving…';
   const r=await stSavePay(stReadPay());
@@ -468,10 +464,6 @@ function stShowBiz(r){
   const el=document.getElementById('stBiz'); if(!el)return;
   if(!r.ok){ el.innerHTML=`<p class="st-err">${esc(r.error)}</p>`; return }
   el.innerHTML=stRenderBiz(r.data);
-}
-async function stLoadBiz(){
-  const el=document.getElementById('stBiz'); if(!el)return;
-  stShowBiz(await stBiz());
 }
 function stSubmitBiz(){ return coreOnce('st:biz', async () => {
   const msg=document.getElementById('stBizMsg'); if(msg)msg.textContent='Saving…';

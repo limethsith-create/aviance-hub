@@ -1226,3 +1226,20 @@ test('the seats card links to the screen that makes a portal invite', () => {
   assert.match(body, /Give someone a login/);
   assert.match(body, /Manage their logins/, 'at the limit it still leads there, to free a login');
 });
+
+/* ═════════════ round 9, the breaking pass: "Add them" pressed twice ═════════════ */
+
+test('two presses on "Add them" put the client in the book once, not twice', async () => {
+  tables['plan_prices.select'] = () => ({data:PLANS, error:null});
+  /* the insert takes a moment, as it does on a real line */
+  tables['clients.insert'] = (c) => new Promise((r) => setTimeout(() => r({data:[Object.assign({id:'c-new'}, c.payload)], error:null}), 15));
+  Object.assign(fields, {cbAddCo:'Harbor Co', cbAddName:'Pat Lee', cbAddEmail:'pat@harbor.test', cbAddSite:'', cbAddPlan:'growth', cbAddTerm:'monthly'});
+  const [a, b] = await Promise.all([cbSaveAdd(), cbSaveAdd()]);
+  assert.equal(seen('clients','insert').length, 1, 'two clients were made for one company');
+  assert.equal(a.ok, true); assert.equal(b.ok, true, 'the second press is handed the first one\'s answer');
+  assert.equal(toasts.filter((t) => /is in the book/.test(t)).length, 1);
+  /* and once it has answered, the next press is a new client */
+  Object.assign(fields, {cbAddCo:'Second Co', cbAddEmail:'x@second.test'});
+  await cbSaveAdd();
+  assert.equal(seen('clients','insert').length, 2);
+});

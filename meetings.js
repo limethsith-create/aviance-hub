@@ -134,7 +134,7 @@ async function mtRun(fn, whenEmpty){
 
 function mtNow(){ return mt.now ? new Date(mt.now) : new Date() }
 function mtZoneOk(z){ if(!z||typeof z!=='string')return false; try{ new Intl.DateTimeFormat('en-US',{timeZone:z}); return true }catch(e){ return false } }
-function mtPad(n){ return (n<10?'0':'')+n }
+const mtPad = corePad2;
 /* "07:00" → 420 minutes after midnight; NaN when it is not a time. */
 function mtHmMin(hm){
   const m = /^(\d{1,2}):(\d{2})/.exec(String(hm==null?'':hm).trim());
@@ -638,56 +638,6 @@ async function mtBlocks(fromIso, toIso){
     if(fromIso) q = q.gt('ends_at', fromIso);
     return q.order('starts_at');
   }, []);
-}
-
-/* ===================== 7. REMINDERS ===================== */
-/* This finds the nudges and stamps them. It sends nothing — there is no mail
-   server here. Each meeting is found once: the stamp is part of the question,
-   so a stamped meeting never comes back. */
-
-/* The meetings needing a 24-hour or a 1-hour nudge, soonest first.
-   Each entry: {which:'24h'|'1h', meeting, when:{both zones}, minutesAway}. */
-async function mtDue(){
-  const got = await mtSettings(); if(!got.ok) return got;
-  const st = got.data;
-  const now = mtNow().getTime();
-  const nowIso = new Date(now).toISOString();
-  const in1h  = new Date(now + 3600000).toISOString();
-  const in24h = new Date(now + 24*3600000).toISOString();
-
-  const one = await mtRun(() => sb.from('meetings').select('*')
-    .eq('status','booked').is('reminded_1h_at', null)
-    .gte('starts_at', nowIso).lte('starts_at', in1h).order('starts_at'), []);
-  if(!one.ok) return one;
-  const day = await mtRun(() => sb.from('meetings').select('*')
-    .eq('status','booked').is('reminded_24h_at', null)
-    .gte('starts_at', nowIso).lte('starts_at', in24h).order('starts_at'), []);
-  if(!day.ok) return day;
-
-  const seen = {};
-  const out = [];
-  const add = (m, which) => {
-    if(!m || m.id==null) return;
-    const key = m.id+'|'+which;
-    if(seen[key]) return;
-    seen[key] = 1;
-    const d = mtParseDate(m.starts_at); if(!d) return;
-    out.push({which, meeting:m, when: mtBothZones(d, st), minutesAway: Math.round((d.getTime()-now)/60000)});
-  };
-  one.data.forEach(m => add(m,'1h'));
-  day.data.forEach(m => add(m,'24h'));
-  out.sort((a,b) => a.minutesAway - b.minutesAway || (a.which===b.which?0:a.which==='1h'?-1:1));
-  // TODO: the send hooks in here — walk this list, send each nudge, and call
-  // mtMarkReminded(entry.meeting.id, entry.which) only once the send succeeded.
-  return mtOk(out);
-}
-/* Stamp a nudge as sent. `which` is '24h' or '1h'. */
-async function mtMarkReminded(id, which){
-  const w = String(which||'').replace(/[^0-9a-z]/gi,'').toLowerCase();
-  const col = w==='24h'||w==='24' ? 'reminded_24h_at' : w==='1h'||w==='1' ? 'reminded_1h_at' : '';
-  if(!col) return mtErr('A reminder is either the 24-hour one or the 1-hour one.');
-  const patch = {}; patch[col] = mtNow().toISOString();
-  return mtRun(() => sb.from('meetings').update(patch).eq('id', id).select().single(), null);
 }
 
 /* ===================== 8. OUTCOMES — and whether a call counts ===================== */

@@ -38,7 +38,7 @@ const moErr = coreErr;
 const moEsc = coreEsc;
 const moAttr = coreAttr;
 const moUsd = coreUsd;
-const moNum = v => { const n = Number(v); return Number.isFinite(n) ? n : 0 };
+const moNum = coreNum;
 
 const MO_NOT_LOADED = 'The money side of Aviance OS did not load. Reload the page, and if it keeps happening tell whoever looks after it.';
 

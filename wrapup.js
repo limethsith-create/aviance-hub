@@ -40,7 +40,7 @@ async function wuRun(fn, whenEmpty){
 const WU_DELETE_CONFIRM = 'DELETE';          /* what a person must type, exactly */
 const WU_KEEP_DAYS = 30;                     /* a handover stays downloadable this long */
 
-const wuNum = v => { const n = Number(v); return Number.isFinite(n) ? n : 0 };
+const wuNum = coreNum;
 const wuToday = () => new Date().toISOString().slice(0,10);
 function wuAddDays(day, days){
   const t = Date.parse(String(day || '') + 'T12:00:00Z');

@@ -54,7 +54,7 @@ body.dark,:root[data-theme="dark"]{
   font-size:var(--fs-base);font-weight:600;text-align:left}
 .mt-needline:hover,.mt-needline.on{border-color:var(--brand)}
 .mt-needline.on{background:var(--accent-soft)}
-.mt-zones,.mt-hours{font-size:var(--fs-small);color:var(--muted);line-height:1.6;margin:0}
+.mt-hours{font-size:var(--fs-small);color:var(--muted);line-height:1.6;margin:0}
 .mt-tag{font-size:var(--fs-min);font-weight:600;color:var(--muted)}
 
 /* ── a call, wherever it is drawn: tint, bar, ink, and the plan's initial ── */

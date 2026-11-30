@@ -23,7 +23,6 @@
 const lvOk = coreOk;
 const lvErr = coreErr;
 const lvEsc = coreEsc;
-const lvAgo = coreAgo;
 
 const LV_EVERY = 15000;   /* the screen re-reads this often while it is open */
 

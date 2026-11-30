@@ -37,6 +37,11 @@ const TMC_OFFLINE = 'We could not reach Aviance. Check your connection and try a
 const TMC_BAD_CODE = "That code didn't work. Check it with " + TMC_OWNER + '.';
 const TMC_NO_ACCOUNT = 'This login is not set up for the Aviance team. Check it with ' + TMC_OWNER + '.';
 const TMC_NOT_READY = 'Your channel is not ready yet. ' + TMC_OWNER + ' will let you know when it is.';
+/* A login that has run out is not a channel that is not ready: the fix is hers
+   (sign in again), not something to wait for him about. */
+const TMC_SIGNED_OUT = 'Your sign-in has run out. Please sign in again.';
+/* A write that never answered may still have landed, so it is never called a failure. */
+const TMC_NO_ANSWER = 'We did not hear back from Aviance, so we cannot tell whether that message went. Look for it in the thread above before you send it again.';
 const TMC_MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const TMC_DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
@@ -382,7 +387,10 @@ function tmcSay(raw, fallback){
   if (/too many|rate limit/i.test(m)) return 'Too many tries. Wait a minute and try again.';
   /* a function that is not there yet, or a policy that says no */
   if (/could not find the function|does not exist|schema cache|42883|pgrst202/i.test(m)) return TMC_NOT_READY;
-  if (/permission denied|row-level security|not authorized|jwt/i.test(m)) return TMC_NOT_READY;
+  /* an expired or missing login: say so, before the "not ready" rule below can claim it */
+  if (String((raw && raw.code) || '') === 'PGRST301' ||
+      /jwt|not authenticated|invalid.*session|session.*(expired|missing|not found)|refresh token|auth session missing/i.test(m)) return TMC_SIGNED_OUT;
+  if (/permission denied|row-level security|not authorized/i.test(m)) return TMC_NOT_READY;
   if (/exceeded the maximum|payload too large|too large/i.test(m)) return 'That file is too big. The limit is 10 MB.';
   return fallback || 'Something went wrong. Please try again.';
 }
@@ -404,13 +412,41 @@ function tmcClient(){
 /* Tests (and nothing else) hand in a fake client. */
 function tmcUseClient(client){ tmcTheClient = client; }
 
+/* A limit on every ask. A request on a dead connection can hang without ever
+   failing, and then her page used to wait for ever: the poll's `loading` flag
+   stayed up so the thread silently stopped arriving, and a send left the button
+   reading "Sending…" until she closed the tab. The portal learned this first
+   (pcRead / pcWrite in portal-client.js); this is the same rule for her page.
+   A READ past the limit is said as no connection, which is true enough and safe,
+   because reading again changes nothing. A WRITE past the limit is NOT said to
+   have failed — it may have landed — so it comes back as `noAnswer`. */
+const tmcLimits = { read: 15000, write: 30000, signIn: 20000 };
+async function tmcLimit(fn, ms, late){
+  let timer = null;
+  try {
+    const run = Promise.resolve().then(fn);
+    if (typeof setTimeout !== 'function') return await run;
+    const over = new Promise((done) => { timer = setTimeout(() => done(late()), ms); });
+    const r = await Promise.race([run, over]);
+    return r && typeof r === 'object' && 'ok' in r ? r : tmcOk(r);
+  }
+  catch (e) { const r = tmcErr(e); r.error = tmcSay(e, r.error); return r; }
+  finally { if (timer && typeof clearTimeout === 'function') clearTimeout(timer); }
+}
+function tmcRead(fn, ms){
+  return tmcLimit(fn, Number(ms) > 0 ? Number(ms) : tmcLimits.read, () => ({ ok: false, data: null, error: TMC_OFFLINE, offline: true }));
+}
+function tmcWrite(fn, ms){
+  return tmcLimit(fn, Number(ms) > 0 ? Number(ms) : tmcLimits.write, () => ({ ok: false, data: null, error: TMC_NO_ANSWER, offline: false, noAnswer: true }));
+}
+
 async function tmcRpc(name, args){
   const sb = tmcClient();
   if (!sb) return tmcErr(TMC_OFFLINE);
   try {
     const res = await sb.rpc(name, args || {});
     if (!res) return tmcErr('No answer from Aviance.');
-    if (res.error) { const r = tmcErr(res.error); r.error = tmcSay(res.error, r.error); return r; }
+    if (res.error) { const r = tmcErr(res.error); r.error = tmcSay(res.error, r.error); r.signedOut = r.error === TMC_SIGNED_OUT; return r; }
     return tmcOk(res.data === undefined ? null : res.data);
   } catch (e) {
     // An unexpected throw has no sentence of its own, so don't pass its raw text on as the fallback.

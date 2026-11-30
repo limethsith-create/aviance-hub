@@ -366,7 +366,7 @@ test('booking outside the window is refused in a plain sentence', async () => {
 test('moving a call checks the same rules and clears the reminder stamps; its own time is not a clash', async () => {
   settingsRow(); at('2026-11-23T05:00:00Z');
   const b = await mtBook({ kind: 'discovery', startsAt: '2026-11-23T15:00:00.000Z' });
-  await mtMarkReminded(b.data.id, '24h');
+  db.meetings.find((m) => m.id === b.data.id).reminded_24h_at = '2026-11-23T05:00:00.000Z';
   assert.ok(db.meetings[0].reminded_24h_at, 'stamped');
   const same = await mtReschedule(b.data.id, '2026-11-23T15:00:00.000Z');
   assert.equal(same.ok, true, 'a call never clashes with itself');
@@ -376,31 +376,6 @@ test('moving a call checks the same rules and clears the reminder stamps; its ow
   assert.equal(moved.ok, true);
   assert.equal(moved.data.starts_at, '2026-11-23T16:00:00.000Z');
   assert.equal(moved.data.reminded_24h_at, null, 'the nudges go out again for the new time');
-});
-
-/* ───────────── reminders ───────────── */
-test('reminders are found once and not twice, and nothing is sent from here', async () => {
-  settingsRow(); at('2026-11-23T15:00:00.000Z');
-  db.meetings.push(
-    { id: 'soon', kind: 'discovery', starts_at: '2026-11-23T15:40:00.000Z', minutes: 30, status: 'booked', reminded_24h_at: '2026-11-22T15:00:00Z', reminded_1h_at: null },
-    { id: 'tomorrow', kind: 'qualified', client_id: 'c1', starts_at: '2026-11-24T14:00:00.000Z', minutes: 30, status: 'booked', reminded_24h_at: null, reminded_1h_at: null },
-    { id: 'faraway', kind: 'review', starts_at: '2026-11-27T14:00:00.000Z', minutes: 30, status: 'booked', reminded_24h_at: null, reminded_1h_at: null },
-    { id: 'off', kind: 'review', starts_at: '2026-11-23T15:40:00.000Z', minutes: 30, status: 'cancelled', reminded_24h_at: null, reminded_1h_at: null },
-  );
-  const due = await mtDue();
-  assert.equal(due.ok, true);
-  assert.deepEqual(due.data.map((x) => [x.meeting.id, x.which]), [['soon', '1h'], ['tomorrow', '24h']], 'soonest first; the far-off and the cancelled are left alone');
-  assert.match(due.data[0].when.us, /US Eastern/);
-  assert.match(due.data[0].when.owner, /Sri Lanka/);
-
-  for (const x of due.data) assert.equal((await mtMarkReminded(x.meeting.id, x.which)).ok, true);
-  assert.deepEqual((await mtDue()).data, [], 'stamped, so never found a second time');
-  assert.equal(db.meetings[0].reminded_1h_at, '2026-11-23T15:00:00.000Z');
-  assert.equal(db.meetings[1].reminded_24h_at, '2026-11-23T15:00:00.000Z');
-  assert.match((await mtMarkReminded('soon', 'weekly')).error, /24-hour|1-hour/);
-  // the send is not built here; the hook says where it goes
-  assert.ok(/TODO:/.test(SRC) && /mtMarkReminded\(entry\.meeting\.id, entry\.which\)/.test(SRC), 'a TODO marks where the send hooks in');
-  assert.ok(!/machineFetch|MACHINE_URL|email-distributor/.test(SRC), 'no machine, no email-distributor');
 });
 
 /* ───────────── the money: a no-show can never count ───────────── */
@@ -1485,8 +1460,10 @@ test('a hand-added meeting is on the calendar at once, in its plan\'s colour und
 
 /* ───────────── which view it opens on ───────────── */
 test('the Calendar opens on the week, and remembers the view last chosen', async () => {
-  settingsRow(); at('2026-11-24T06:00:00.000Z');
+  /* mtForget() clears the test clock, so the clock is set after it: set before,
+     this test read the real date and failed on any day outside 23 – 29 Nov 2026 */
   localStorage._s = {}; mtForget();
+  settingsRow(); at('2026-11-24T06:00:00.000Z');
   assert.equal(mtSavedView(), 'week'); assert.equal(mt.view, 'week');
   viewCalendar(); await tick(); await tick();
   assert.equal(mt.cal.view, 'week');
@@ -1577,7 +1554,7 @@ test('plain browser JavaScript, no imports, and every global prefixed mt', () =>
   const odd = names.filter((n) => !/^(mt|MT_)/.test(n) && !['viewCalendar', 'viewMeeting', 'viewNoShows'].includes(n));
   assert.deepEqual(odd, [], 'every global is mt-prefixed, apart from the three screens the shell names');
   assert.ok(typeof viewCalendar === 'function' && typeof viewMeeting === 'function' && typeof viewNoShows === 'function');
-  for (const f of ['mtAddOwn', 'mtHourWindow', 'mtSlots', 'mtBook', 'mtReschedule', 'mtCancel', 'mtDue', 'mtMarkReminded', 'mtHeld', 'mtNoShow', 'mtBlock', 'mtUnblock', 'mtEvents', 'mtCal', 'mtNavCount'])
+  for (const f of ['mtAddOwn', 'mtHourWindow', 'mtSlots', 'mtBook', 'mtReschedule', 'mtCancel', 'mtHeld', 'mtNoShow', 'mtBlock', 'mtUnblock', 'mtEvents', 'mtCal', 'mtNavCount'])
     assert.equal(typeof globalThis[f], 'function', f);
   assert.ok(!/email-distributor|machineFetch|MACHINE_URL/.test(SRC));
   // the css reuses theme tokens; the only colours it brings are the plan colours, each defined as a --mt- variable
@@ -1603,7 +1580,6 @@ test('nothing throws: a database that says no comes back as a plain sentence', a
   fail['meetings.select'] = 'no answer';
   const r = await mtSlots('2026-11-23');
   assert.equal(r.ok, false); assert.equal(r.error, 'no answer');
-  assert.equal((await mtDue()).ok, false);
   delete fail['meetings.select'];
 });
 

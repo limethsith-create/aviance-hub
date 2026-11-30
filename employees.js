@@ -378,7 +378,7 @@ function employeesForget() {
 }
 
 /* ===================== 3. RENDER (pure: data in, HTML string out) ===================== */
-function empA(v) { return esc(JSON.stringify(v == null ? '' : String(v))); }
+const empA = coreAttr;
 function empEl(id) { return typeof document !== 'undefined' ? document.getElementById(id) : null; }
 
 /* 'HH:MM' in the reader's own zone, from core.js. */

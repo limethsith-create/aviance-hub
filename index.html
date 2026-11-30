@@ -556,7 +556,6 @@ function openEnquiry(id){if(typeof mt!=='undefined'&&id)mt.want='booking:'+id;re
 function openMeeting(id){currentMeetingId=id;render('meeting')}
 function openClientOnboarding(id){currentClientId=id;render('onboardingClient')}
 function openClientPeople(id){currentClientId=id;render('clientPeople')}
-function openSettings(){render('settings')}
 
 /* The client list, kept here so the channels screen can name a client without
    loading the whole clients screen. */
@@ -719,14 +718,24 @@ function tkDropOldPhoneAlerts(){
 }
 
 /* ---- Auth (Supabase): only an approved profile with role 'admin' gets in ---- */
-async function getProfile(uid){const {data}=await sb.from('profiles').select('*').eq('id',uid).maybeSingle();return data;}
+/* A profile read that FAILED is not a profile that is missing. It used to be read as one: a dropped connection
+   while the owner signed in, or while a reload was restoring his session, signed him out and told him
+   "Aviance OS is for the Aviance team." So a failure throws, and routeUser says it in plain words instead. */
+async function getProfile(uid){const {data,error}=await sb.from('profiles').select('*').eq('id',uid).maybeSingle();if(error)throw error;return data;}
+let hubSigningIn=false;
 async function doLogin(){
   const email=val('loginEmail').toLowerCase(),pass=document.getElementById('loginPass').value;
   errEl('loginErr','');
   if(!email||!pass)return errEl('loginErr','Enter your email and password.');
-  const {error}=await sb.auth.signInWithPassword({email,password:pass});
-  if(error)return errEl('loginErr','Incorrect email or password.');
-  await routeUser('loginErr');
+  if(hubSigningIn)return;   /* Enter and a click, or two clicks: one sign-in */
+  hubSigningIn=true;
+  try{
+    let error=null;
+    try{({error}=await sb.auth.signInWithPassword({email,password:pass}));}catch(e){error=e;}
+    /* no connection is not a wrong password: he was told to check a password that was right */
+    if(error)return errEl('loginErr',coreFamily(coreRawText(error),error&&error.code)==='offline'?CORE_OFFLINE:'Incorrect email or password.');
+    await routeUser('loginErr');
+  }finally{hubSigningIn=false;}
 }
 /* A team member makes their own account; it waits (approved = false) until the owner approves it on the Team screen (⌘K, Team). */
 function openSignUp(){const b=document.getElementById('signUpBox');if(b){b.style.display='block';const n=document.getElementById('suName');if(n&&n.focus)n.focus();}}
@@ -743,8 +752,15 @@ async function doSignUp(){
 async function routeUser(errId){
   const {data:{user}}=await sb.auth.getUser();
   if(!user){showLogin();return;}
-  let prof=await getProfile(user.id);
-  if(!prof){await new Promise(r=>setTimeout(r,800));prof=await getProfile(user.id);}
+  let prof=null;
+  try{
+    prof=await getProfile(user.id);
+    if(!prof){await new Promise(r=>setTimeout(r,800));prof=await getProfile(user.id);}
+  }catch(e){
+    /* still signed in: nothing is decided on a read that did not answer */
+    authUser=null;showLogin();
+    return errEl(errId,coreFamily(coreRawText(e),e&&e.code)==='offline'?CORE_OFFLINE:coreErrText(e));
+  }
   // the owner (role admin) or an approved team member (role employee: sees everything, changes nothing)
   const isTeam=!!(prof&&prof.approved&&(prof.role==='admin'||prof.role==='employee'));
   if(!isTeam){
@@ -811,6 +827,17 @@ async function logout(){
   FORGET_HOOKS.forEach(h=>{try{if(typeof window[h]==='function')window[h]();}catch(e){}});
   errEl('loginErr','');showLogin();
 }
+/* A sign-in that ends while the hub is open — signed out in another tab, or the session could not be renewed —
+   used to leave every screen up, with every button answering "Your sign-in has run out" and no way back but a
+   reload. Supabase says when it happens; the hub now listens and goes back to the sign-in, forgetting what it held. */
+function hubOnSignedOut(){
+  if(!authUser)return false;
+  authUser=null;
+  FORGET_HOOKS.forEach(h=>{try{if(typeof window[h]==='function')window[h]();}catch(e){}});
+  showLogin();errEl('loginErr','You have been signed out. Sign in again to carry on.');
+  return true;
+}
+try{if(sb&&sb.auth&&typeof sb.auth.onAuthStateChange==='function')sb.auth.onAuthStateChange(ev=>{if(ev==='SIGNED_OUT')hubOnSignedOut();});}catch(e){}
 /* ---- Password recovery ---- */
 async function forgotPassword(){
   const email=val('loginEmail').toLowerCase();

@@ -8,15 +8,9 @@
 .pl-section { display: flex; align-items: center; }
 
 /* ---- the lists ---- */
-.pl-list { display: grid; gap: var(--s3); }
-.pl-card { padding: var(--s4); display: grid; gap: var(--s2); cursor: pointer; }
-.pl-card:hover { border-color: var(--border-strong); }
-.pl-card:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .pl-card-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s2); }
 .pl-who { font-size: var(--fs-strong); font-weight: 650; }
 .pl-when { font-size: var(--fs-small); }
-.pl-sub { font-size: var(--fs-small); }
-.pl-goal { margin: 0; font-size: var(--fs-small); color: var(--muted); }
 
 /* ---- one enquiry ---- */
 .pl-head { display: grid; gap: var(--s2); }

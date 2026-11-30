@@ -118,7 +118,7 @@ test('stBiz reads with biz_get and stSaveBiz saves with biz_set {p}; both are th
 
 test('the card loads into the page and Save reads the fields off the screen', async () => {
   el('stBiz');
-  await stLoadBiz();
+  stShowBiz(await stBiz());
   assert.match(elements.stBiz.innerHTML, /not set yet/);
   for (const k of ['legal_name', 'address', 'email', 'kickoff_link']) el('stBiz_' + k).value = SHIPPED[k];
   el('stBiz_legal_name').value = 'Aviance (Pvt) Ltd'; el('stBizMsg');
@@ -137,7 +137,7 @@ test('the card loads into the page and Save reads the fields off the screen', as
   assert.match(elements.stBizMsg.textContent, /billing email/);
 
   rpcFail = { message: 'Only the owner can see this.' };
-  await stLoadBiz();
+  stShowBiz(await stBiz());
   assert.match(elements.stBiz.innerHTML, /Only the owner can see this\./);
 });
 
@@ -359,7 +359,7 @@ test('stSavePay sends the whole picture to biz_set, and only the owner may', asy
 
 test('the Payment details card loads, and Save reads the rails off the screen', async () => {
   el('stPay');
-  await stLoadPay();
+  stShowPay(await stPay());
   assert.match(elements.stPay.innerHTML, /Invoices cannot tell a client how to pay yet/);
   assert.equal(rpcs.at(-1).name, 'biz_get');
 
@@ -389,7 +389,7 @@ test('the Payment details card loads, and Save reads the rails off the screen', 
   assert.ok(!elements.stPayMsg.textContent.includes('not digits'), 'the message never echoes the value');
 
   rpcFail = { message: 'Only the owner can see this.' };
-  await stLoadPay();
+  stShowPay(await stPay());
   assert.match(elements.stPay.innerHTML, /Only the owner can see this\./);
 });
 

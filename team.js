@@ -46,9 +46,6 @@ const TM_DEPT_LABEL = {
    reads as something, and nobody can be put into that role from this screen. */
 const TM_ROLES = ['admin','employee'];
 const TM_ROLE_LABEL = {admin:'Admin', employee:'Team member', staff:'Contractor (no hub)', viewer:'Viewer (no hub)'};
-/* What the database's is_approved() accepts. Kept beside the list above so the
-   two cannot drift apart again; the test pins them together. */
-const TM_ROLES_WITH_HUB = ['admin','employee'];
 const TM_TASK_STATUSES = ['todo','doing','blocked','done','cancelled'];
 const TM_OPEN_STATUSES = ['todo','doing','blocked'];
 const TM_BOARD_STATUSES = ['todo','doing','blocked','done'];
@@ -66,7 +63,6 @@ const tmS = {
 
 /* The {ok,data,error} result, from core.js: one implementation, aliased to this
    file's own name for it. See core.js for why. */
-const tmOk = coreOk;
 const tmErr = coreErr;
 const tmWrap = coreWrap;
 async function tmRun(fn, whenEmpty){

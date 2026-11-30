@@ -547,3 +547,37 @@ test('the Requests screen asks its three questions together', async () => {
   rows('client_requests').length = 0;
   assert.match(await viewRequests(), /Nothing open/);
 });
+
+/* ───────────── round 9, the breaking pass: "Make primary" from a stale screen, or on a bad line ───────────── */
+
+test('Make primary for someone already removed (another tab) leaves the client with the primary they had', async () => {
+  const cid = seedClient();
+  const dana = (await ptAddPerson(cid, { fullName: 'Dana', isPrimary: true })).data;
+  const sam = (await ptAddPerson(cid, { fullName: 'Sam' })).data;
+  /* the other tab took Sam off; this tab still shows his "Make primary" */
+  db.client_people.splice(db.client_people.findIndex((p) => p.id === sam.id), 1);
+  const r = await ptSetPrimary(cid, sam.id);
+  assert.equal(r.ok, false); assert.match(r.error, /not on this client/);
+  const primaries = (await ptPeople(cid)).data.filter((p) => p.is_primary);
+  assert.deepEqual(primaries.map((p) => p.id), [dana.id], 'the client was left with no primary contact at all');
+});
+
+test('a connection that drops half-way through Make primary never leaves the client with no primary', async () => {
+  const cid = seedClient();
+  await ptAddPerson(cid, { fullName: 'Dana', isPrimary: true });
+  const sam = (await ptAddPerson(cid, { fullName: 'Sam' })).data;
+  /* the first of the two writes lands; the second one does not */
+  let n = 0;
+  const real = globalThis.sb.from;
+  globalThis.sb = { ...fakeSb, from(t) {
+    const b = real(t);
+    const up = b.update;
+    b.update = (p) => { n++; if (n === 2) { b.then = (res) => Promise.resolve({ data: null, error: { message: 'TypeError: Failed to fetch' } }).then(res); } return up(p); };
+    return b;
+  } };
+  const r = await ptSetPrimary(cid, sam.id);
+  globalThis.sb = fakeSb;
+  assert.equal(r.ok, false);
+  const primaries = (await ptPeople(cid)).data.filter((p) => p.is_primary);
+  assert.ok(primaries.length >= 1, 'no one is the primary contact after a dropped connection');
+});
