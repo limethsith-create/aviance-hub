@@ -604,6 +604,7 @@ function render(v){
      movement. prefers-reduced-motion turns even the arrival off, in motion.css. */
   const entering=sameView?'':' mo-view';
   currentView=v;
+  if(!sameView)hubRemember(v);
   const paint=html=>{box.innerHTML=`<div class="view${view.wide?' wide':''}${entering}">${html}</div>`;
     if(held&&!box.contains(document.activeElement)&&typeof box.focus==='function'){try{box.focus({preventScroll:true});}catch(e){}}};
   const out=view.fn();
@@ -618,6 +619,31 @@ function render(v){
   try{updateNotifBadge();}catch(e){}
   RENDER_HOOKS.forEach(h=>{try{if(typeof window[h]==='function')window[h](v);}catch(e){}});
 }
+
+/* The browser's Back (and a phone's back swipe) used to leave the hub
+   altogether, because moving between screens never touched the history. Each
+   new screen is now one step in it, so Back returns to the screen before. The
+   very first screen replaces rather than adds, so Back from there still leaves.
+   A redraw of the same screen adds nothing. */
+let hubFromPop=false;
+function hubRemember(v){
+  if(hubFromPop)return;
+  try{
+    if(typeof history==='undefined'||typeof history.pushState!=='function')return;
+    const cur=history.state;
+    if(cur&&cur.hub===v)return;
+    const url=location.pathname+location.search;
+    if(cur&&cur.hub)history.pushState({hub:v},'',url);else history.replaceState({hub:v},'',url);
+  }catch(e){}
+}
+function hubOnPop(e){
+  const v=e&&e.state&&e.state.hub;
+  if(!v||!authUser||!views[v])return;
+  hubFromPop=true;
+  try{closeModal();closeCmdk();}catch(x){}
+  try{render(v);}finally{hubFromPop=false;}
+}
+if(typeof window.addEventListener==='function')window.addEventListener('popstate',hubOnPop);
 
 /* The Back button in the top bar (pages inside one of the places). */
 function goBack(){const v=views[currentView];if(v&&v.back)v.back();else render('home');}
