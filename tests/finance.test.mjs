@@ -58,7 +58,7 @@ function reset() {
   tables = {
     plan_prices: [
       /* a row left over from a withdrawn plan: finance.js must never hand it on */
-      { plan: 'pilot',   label: 'Old plan',  calls_promised: 2,  monthly_fee: 300,  three_month_fee: null,  is_recurring: false },
+      { plan: 'pilot',   label: 'The $500 Pilot', calls_promised: 2, monthly_fee: 500, three_month_fee: 0, is_recurring: false },
       { plan: 'starter', label: 'Starter',   calls_promised: 5,  monthly_fee: 1500, three_month_fee: 1200,  is_recurring: true },
       { plan: 'growth',  label: 'Growth',    calls_promised: 10, monthly_fee: 3000, three_month_fee: 2400,  is_recurring: true },
       { plan: 'scale',   label: 'Scale',     calls_promised: 15, monthly_fee: 4500, three_month_fee: 3600,  is_recurring: true },
@@ -123,51 +123,40 @@ test('nothing in the database reads as empty, not as a crash', async () => {
 
 /* ───────────── the offer: three plans, priced by the database ───────────── */
 
-test('the price list is the three plans on offer, at the offer\'s prices, cheapest first', async () => {
+test('the price list is the $500 Pilot and the three plans, at the offer\'s prices, cheapest first', async () => {
   reset();
   const r = await F('fnPlans')();
   assert.equal(r.ok, true, r.error);
-  assert.deepEqual(r.data.map((p) => [p.plan, p.calls_promised, p.monthly_fee, p.three_month_fee, p.three_month_fee * 3]), [
-    ['starter', 5, 1500, 1200, 3600],
-    ['growth', 10, 3000, 2400, 7200],
-    ['scale', 15, 4500, 3600, 10800],
+  assert.deepEqual(r.data.map((p) => [p.plan, p.calls_promised, p.monthly_fee, p.three_month_fee]), [
+    ['pilot', 2, 500, 0],
+    ['starter', 5, 1500, 1200],
+    ['growth', 10, 3000, 2400],
+    ['scale', 15, 4500, 3600],
   ]);
-  assert.deepEqual(F('FN_PLANS'), ['starter', 'growth', 'scale']);
-  for (const p of r.data) assert.equal(p.three_month_fee, p.monthly_fee * 0.8, p.plan + ': the 3-month term is 20% off');
+  assert.deepEqual(F('FN_PLANS'), ['pilot', 'starter', 'growth', 'scale']);
+  for (const p of r.data.filter((x) => x.plan !== 'pilot')) assert.equal(p.three_month_fee, p.monthly_fee * 0.8, p.plan + ': the 3-month term is 20% off');
 });
 
-test('a withdrawn plan code is never priced, offered or named, and a row for it is left out of the price list', async () => {
+test('the pilot is on offer: named, priced once, never treated as retired', async () => {
   reset();
-  const r = await F('fnPlans')();
-  assert.ok(!r.data.some((p) => p.plan === 'pilot'), 'the leftover row is not handed on');
-  assert.equal(F('fnPlanRetired')('pilot'), true);
-  assert.equal(F('fnPlanRetired')('PILOT'), true);
-  for (const p of ['starter', 'growth', 'scale', '', null, undefined, 'platinum']) assert.equal(F('fnPlanRetired')(p), false, String(p));
-  assert.equal(F('fnPlanOffered')('pilot'), false);
+  assert.equal(F('fnPlanRetired')('pilot'), false);
+  assert.equal(F('fnPlanOffered')('pilot'), true);
   assert.equal(F('fnPlanOffered')('Growth'), true);
   assert.equal(F('fnPlanOffered')('platinum'), false);
-  assert.equal(F('fnPlanWord')('pilot'), 'Retired plan', 'old data reads safely, without the old name');
-  assert.deepEqual(['starter', 'growth', 'scale', 'platinum', null].map(F('fnPlanWord')), ['Starter', 'Growth', 'Scale', '', '']);
-  assert.equal(F('FN_RETIRED_SAYS'), 'That plan is retired. Pick Starter, Growth or Scale.');
-  /* a price list that fails still fails in words. CHANGED in the plain-words
-     pass: this used to assert the raw 'connection refused' reached the screen.
-     A refused connection IS the connection, so he is now told that and what to
-     do about it, rather than being handed the plumbing's own word for it. */
+  assert.equal(F('fnPlanOnce')('Pilot'), true);
+  assert.equal(F('fnPlanOnce')('starter'), false);
+  assert.deepEqual(['pilot', 'starter', 'growth', 'scale', 'platinum', null].map(F('fnPlanWord')), ['Pilot', 'Starter', 'Growth', 'Scale', '', '']);
+  assert.equal(F('fnPlanLine')({plan:'pilot', label:'The $500 Pilot', calls_promised:2, monthly_fee:500}), 'The $500 Pilot — 2 booked calls in 30 days, $500 once');
+  assert.equal(F('fnPlanLine')({plan:'growth', label:'Growth', calls_promised:10, monthly_fee:3000}), 'Growth — 10 calls a month, $3,000 a month');
   failWith = { message: 'connection refused' };
   assert.deepEqual(await F('fnPlans')(),
     { ok: false, data: null, error: "Can't reach the server right now. Check your connection and try again." });
 });
 
-test('finance.js knows the withdrawn code in exactly one place, and carries no credit for it', () => {
+test('finance.js prices nothing itself: no retired codes left, and the pilot\'s price comes from plan_prices', () => {
   const src = fs.readFileSync(path.join(root, 'finance.js'), 'utf8');
-  assert.equal((src.match(/pilot/gi) || []).length, 1, 'one guard, nothing else');
-  assert.ok(src.includes("const FN_RETIRED_PLANS = ['pilot'];"));
-  /* "credit" now means one thing only: the free month the agreement owes a
-     client, applied against their next invoice. The withdrawn pilot's credit
-     is gone, and this keeps it gone — every use here is the free month. */
-  for (const m of src.match(/.{0,40}credit.{0,40}/gi) || []) {
-    assert.ok(!/pilot/i.test(m), 'no pilot credit: ' + m);
-  }
+  assert.ok(src.includes('const FN_RETIRED_PLANS = [];'));
+  assert.ok(!/\b500\b/.test(src.replace(/\/\*[\s\S]*?\*\//g, '')), 'no $500 typed in code');
   assert.equal(typeof globalThis.fnAddClient, 'undefined', 'the unused add-a-client path is gone; close_won makes clients');
 });
 

@@ -13,16 +13,15 @@
 
 /* ===================== 0. STATE ===================== */
 const dc={items:[],loaded:false,loading:false,err:null,pick:null,seq:0};
-const DC_GROUP_ORDER=['Discovery call','Emails — Starter','Emails — Starter (3 months)','Emails — Growth','Emails — Growth (3 months)',
+const DC_GROUP_ORDER=['Discovery call','Emails — Pilot','Emails — Starter','Emails — Starter (3 months)','Emails — Growth','Emails — Growth (3 months)',
   'Emails — Scale','Emails — Scale (3 months)','Agreements','Invoices','Receipts','Chat messages','Problems'];
 /* Three plans are on offer: Starter, Growth, Scale. A database that has not had its
    latest update may still send a pack for the retired one-off plan; anything that
    names it (group, key, title or meta.plan) is left out, so the owner is never shown
    a document that can no longer be sold. */
 function dcRetired(x){
-  const o=x||{};
-  if(String((o.meta&&o.meta.plan)||'').toLowerCase()==='pilot')return true;
-  return /(^|[^a-z])pilot([^a-z]|$)/i.test([o.group,o.title].join(' | '))||/(^|_)pilot(_|$)/i.test(String(o.key||''));
+  /* the pilot is on offer again, so nothing is left out today */
+  return !x;
 }
 /* the order a client meets the chat messages in */
 const DC_CHAT_ORDER=['welcome','offer:kickoff','form','step:kickoff','approval:icp','step:testing:doing','update','step:testing:done','approval:copy','offer:onboarding','step:onboarding','step:launch'];

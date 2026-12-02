@@ -46,3 +46,4 @@
   .lv-arow{grid-template-columns:46px 1fr}
   .lv-arow .lv-stage{grid-column:2/3}
 }
+.nt-panel{margin-bottom:14px;display:flex;flex-direction:column;align-items:flex-start;gap:8px}.nt-panel p{margin:0}

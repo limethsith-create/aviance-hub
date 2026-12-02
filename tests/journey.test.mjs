@@ -202,7 +202,10 @@ test('the late badge counts late steps from the cached board', async () => {
   answers.journey_board = {data:[journey({over:{testing:{planned_on:'2020-01-01'}}})], error:null};
   assert.equal(jyLateCount(), 0, 'nothing cached yet');
   await jyLoadBoard(true);
-  assert.equal(jyLateCount(), 2);
+  /* counted against the real clock, so the fixture's dates age: compare with the same board */
+  const cached = [journey({over:{testing:{planned_on:'2020-01-01'}}})];
+  assert.equal(jyLateCount(), jyLateOf(cached));
+  assert.ok(jyLateCount() >= 2);
   const n = rpcs.length;
   jyLateCount();
   assert.equal(rpcs.length, n, 'a fresh count does not ask again');

@@ -48,20 +48,15 @@ test('the six packs on offer are all shown, each plan monthly then on its 3-mont
     PLANS.map(([, l]) => 'Agreement — ' + l));
 });
 
-test('a database that still sends the retired plan\'s pack: every piece of it is left out', () => {
+test('the pilot\'s pack is shown like any plan\'s, first in line', () => {
   const { D } = load();
-  const old = LIVE.concat(
-    pack('pilot', 'Pilot'),
-    [{ group: 'Chat messages', key: 'chat_step_9', type: 'chat', title: 'Step: launch done', text: 'x', meta: { plan: 'PILOT' } },
-     { group: 'Problems', key: 'err_pilot', type: 'error', title: 'Could not build the Pilot preview', text: 'boom' }]);
-  const items = D('dcPrepare')(old);
-  assert.equal(items.length, LIVE.length);
-  assert.ok(!items.some((x) => /pilot/i.test(JSON.stringify(x))));
-  /* the filter is about the plan, not the letters: an autopilot subject line stays */
-  const kept = D('dcPrepare')([{ group: 'Emails — Growth', key: 'mail_growth_x_1', type: 'email', title: 'Autopilot tips', subject: 'On autopilot', text: 'a pilot scheme' }]);
-  assert.equal(kept.length, 1);
+  const items = D('dcPrepare')(LIVE.concat(pack('pilot', 'Pilot')));
+  assert.ok(items.length > LIVE.length, 'the pilot pack is kept');
+  assert.ok(items.some((x) => x.group === 'Emails — Pilot'));
+  const groups = [...new Set(items.map((x) => x.group))];
+  assert.equal(groups.indexOf('Emails — Pilot'), groups.indexOf('Discovery call') + 1, 'right after the discovery call');
   const r = D('dcRetired');
-  for (const junk of [null, undefined, {}, { meta: null }, { group: 7, key: {}, title: [] }]) assert.equal(r(junk), false);
+  for (const junk of [{}, { meta: null }, { group: 7, key: {}, title: [] }, { meta: { plan: 'pilot' } }]) assert.equal(r(junk), false);
 });
 
 test('dcPrepare: junk in, nothing out; the repeat of the booking confirmation is dropped', () => {
@@ -113,10 +108,8 @@ test('the preview is drawn by the client\'s own renderer, with the document safe
   assert.ok(html.includes('&lt;b&gt;x&lt;/b&gt;') && html.includes('&lt;i&gt;boom&lt;/i&gt;'));
 });
 
-test('documents.js no longer talks about the retired plan as something on offer', () => {
-  const code = src.replace(/\/\*[\s\S]*?\*\//g, '');
-  assert.deepEqual(code.match(/pilot/gi), ['pilot', 'pilot', 'pilot'], 'only the three checks inside dcRetired');
-  assert.ok(!/\$300/.test(src));
+test('documents.js names no price of its own', () => {
+  assert.ok(!/\$300|\$500/.test(src));
 });
 
 /* ───────────── the Documents screen says whether an invoice can be paid ─────────────

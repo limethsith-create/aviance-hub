@@ -167,7 +167,7 @@ test('pipeline.js talks only to Supabase, and never writes a price or a brief of
   assert.ok(!/monthly_fee:\s*\d/.test(SRC) && !/calls_promised:\s*\d/.test(SRC), 'no hard-coded price or call count');
   assert.ok(!/\$\s?(300|1,?500|3,?000|4,?500|1,?200|2,?400|3,?600|7,?200|10,?800)\b/.test(SRC.replace(/\/\*[\s\S]*?\*\//g, '')), 'no plan price is written down in the code');
   assert.ok(!/from\('clients'\)[\s\S]{0,40}?\.insert/.test(SRC), 'a client is only ever made by close_won');
-  assert.ok(!/pilot|credit/i.test(SRC), 'the withdrawn plan is not named here; finance.js holds the one guard');
+  assert.ok(!/credit/i.test(SRC), 'no credit is worked out here; the database does that');
   assert.ok(/plResearchNow/.test(SRC) && /\/\/ TODO: trigger the research engine/.test(SRC), 'the research action leaves a marked TODO');
 });
 
@@ -440,11 +440,9 @@ test('plCloseWon calls close_won with the booking, plan and term, and hands back
   assert.deepEqual(rpcs, [{ name: 'close_won', args: { p_booking: 'b1', p_plan: 'growth', p_term: '3month' } }]);
   assert.equal(queries.length, 0, 'plCloseWon reads and writes no table itself');
 
-  // a plan code from before the three plans is refused in one plain sentence, before the
-  // database is asked, and is never quietly turned into another plan
-  const retired = await plCloseWon('b2', 'pilot', '3month');
-  assert.deepEqual(retired, { ok: false, data: null, error: 'That plan is retired. Pick Starter, Growth or Scale.' });
-  assert.equal(rpcs.length, 1, 'nothing was sent for a retired plan');
+  // the $500 Pilot is sold like the others; the database prices it once and ignores the term
+  await plCloseWon('b2', 'pilot', 'monthly');
+  assert.deepEqual(rpcs.at(-1), { name: 'close_won', args: { p_booking: 'b2', p_plan: 'pilot', p_term: 'monthly' } });
   await plCloseWon('b3', 'starter');
   assert.equal(rpcs.at(-1).args.p_term, 'monthly');
 
@@ -463,13 +461,12 @@ test('plCloseWon calls close_won with the booking, plan and term, and hands back
   finally { fakeSb.rpc = real; }
 });
 
-test('the won picker: the three plans on offer, the booking\'s plan already chosen, the term always there', () => {
+test('the won picker: the pilot and the three plans, the booking\'s plan already chosen, the term always there', () => {
   fresh();
   const h = renderPlWonPicker(booking({ id: 'b1', plan: 'growth', email: 'dana@acme.test' }), { open: true });
   const t = text(h);
   for (const w of ['Starter', 'Growth', 'Scale', 'Monthly', '3 months', 'Mark won and send the pack', 'dana@acme.test']) assert.ok(t.includes(w), 'missing: ' + w);
-  assert.ok(!/pilot/i.test(h), 'the withdrawn plan is not offered or named');
-  assert.equal((h.match(/<option value="(starter|growth|scale)"/g) || []).length, 3, 'three plans, no more');
+  assert.equal((h.match(/<option value="(pilot|starter|growth|scale)"/g) || []).length, 4, 'the pilot and three plans');
   assert.match(h, /<option value="growth" selected>Growth<\/option>/);
   assert.equal((h.match(/ selected/g) || []).length, 1);
   assert.match(h, /<option value="monthly">Monthly<\/option><option value="3month">3 months<\/option>/);
@@ -479,11 +476,9 @@ test('the won picker: the three plans on offer, the booking\'s plan already chos
 
   // closed until Won is clicked, which is how the panel draws it
   assert.match(renderPlWonPicker(booking({ id: 'b1' }), {}), /id="plWonPick"[^>]*display:none/);
-  // an old booking that carries the withdrawn plan code: nothing is preselected, it is
-  // not an option, no price is quoted, and the owner has to pick one of the three
-  const old = renderPlWonPicker(booking({ id: 'b1', plan: 'pilot' }), { open: true, prices: PRICES.concat([{ plan: 'pilot', calls_promised: 2, monthly_fee: 300 }]) });
-  assert.ok(!/pilot/i.test(old) && !/ selected/.test(old) && !old.includes('$'), 'no such option, nothing preselected, nothing priced');
-  assert.ok(!/id="plTermField"[^>]*display:none/.test(old), 'the term is always there');
+  // a booking made for the pilot: it is preselected and priced once
+  const pil = renderPlWonPicker(booking({ id: 'b1', plan: 'pilot' }), { open: true, prices: PRICES.concat([{ plan: 'pilot', calls_promised: 2, monthly_fee: 500, three_month_fee: 0 }]) });
+  assert.match(pil, /<option value="pilot" selected>Pilot<\/option>/);
   // no plan on the booking, a plan the list does not know, nothing at all
   for (const b of [booking({ id: 'b1', plan: null }), booking({ id: 'b1', plan: 'platinum' }), {}, null]) {
     const x = renderPlWonPicker(b, { open: true });
@@ -546,18 +541,17 @@ test('the won picker shows the price beside the button, preselects the recommend
     'Growth · 3 months — 10 calls a month, $2,400 a month ($7,200 billed up front)',
     'Scale · 3 months — 15 calls a month, $3,600 a month ($10,800 billed up front)']);
   assert.deepEqual(['starter', 'growth', 'scale'].map((p) => plFirstInvoice(p, '3month', PRICES)), [3600, 7200, 10800]);
-  /* the withdrawn plan code has no price to say, even if a row for it is still in the list */
-  const stale = PRICES.concat([{ plan: 'pilot', label: 'Old plan', calls_promised: 2, monthly_fee: 300, three_month_fee: null }]);
-  assert.equal(plPriceWords('pilot', '3month', stale), '');
-  assert.equal(plFirstInvoice('pilot', 'monthly', stale), null);
-  assert.equal(plWonConfirmWords({ email: 'r@b.test' }, 'pilot', '3month', stale), 'Send the agreement and the invoice to r@b.test?', 'no amount is ever quoted for it');
-  assert.equal(plPlanWord('pilot'), 'Retired plan');
+  /* the pilot is priced once, and a 3-month term is never offered for it */
+  const withPilot = PRICES.concat([{ plan: 'pilot', label: 'The $500 Pilot', calls_promised: 2, monthly_fee: 500, three_month_fee: 0 }]);
+  assert.equal(plPriceWords('pilot', '3month', withPilot), 'Pilot · one time — 2 booked calls within 30 days of launch, $500 once ($1,000 back if missed)');
+  assert.equal(plFirstInvoice('pilot', '3month', withPilot), 500);
+  assert.equal(plWonConfirmWords({ email: 'r@b.test' }, 'pilot', '3month', withPilot), 'Send the agreement and the $500 invoice to r@b.test?');
+  assert.equal(plPlanWord('pilot'), 'Pilot');
   assert.equal(plPriceWords('growth', 'monthly', []), '', 'no price list, no made-up price');
   assert.equal(plWonConfirmWords({ email: 'riley@brightline.test' }, 'growth', 'monthly', PRICES), 'Send the agreement and the $3,000 invoice to riley@brightline.test?');
   assert.equal(plWonConfirmWords({ email: 'r@b.test' }, 'growth', '3month', PRICES), 'Send the agreement and the $7,200 invoice to r@b.test?');
   assert.equal(plRecommendedPlan({ brief: { recommended_plan: 'Growth — budget fits and they want consistent volume' } }), 'growth');
-  // an old brief may still name the withdrawn plan: nothing is preselected then
-  assert.equal(plRecommendedPlan({ brief: { recommended_plan: 'The $300 Pilot' } }), '');
+  assert.equal(plRecommendedPlan({ brief: { recommended_plan: 'The $500 Pilot first, to prove it' } }), 'pilot');
   assert.equal(plRecommendedPlan({ brief: { recommended_plan: 'whatever' } }), '');
   assert.equal(plRecommendedPlan(null), '');
 
@@ -567,7 +561,7 @@ test('the won picker shows the price beside the button, preselects the recommend
   assert.match(h, /<option value="growth" selected>Growth<\/option>/, 'the recommended plan is picked when they chose none');
   assert.ok(t.includes('The brief recommends Growth.'));
   /* a booking whose own plan cannot be used (withdrawn, or unknown) falls back to the brief's, and says so */
-  for (const stale of ['pilot', 'platinum']) {
+  for (const stale of ['platinum', 'enterprise']) {
     const fb = renderPlWonPicker(Object.assign({}, future, { plan: stale }), { open: true, prices: PRICES, recommended: 'growth' });
     assert.ok(/value="growth" selected/.test(fb) && text(fb).includes('The brief recommends Growth.'), stale + ': the preselection is explained');
   }
@@ -601,10 +595,9 @@ test('after Won: the invoice line and Open client; capitalised plan; the country
   assert.ok(t.includes('Invoice AV-2026-1001 · $3,000 sent'));
   assert.ok(h.includes('plOpenClient(&quot;cl-1&quot;)') && t.includes('Open client →'));
   assert.ok(text(renderPlOutcome(Object.assign({}, d, { client: Object.assign({}, d.client, { term: '3month' }) }))).includes('Acme Roofing is on Growth · 3 months, 10 calls a month'));
-  /* a client from before the three plans: shown safely, with none of the old name, price or call count */
-  const oldOne = renderPlOutcome(Object.assign({}, d, { client: { id: 'cl-0', company: 'Old Co', plan: 'pilot', calls_promised: 2, term: 'monthly' }, invoice: null }));
-  assert.ok(text(oldOne).includes('Old Co is on a retired plan. This booking cannot make a second client.'), text(oldOne));
-  assert.ok(!/pilot/i.test(oldOne) && !/2 calls/.test(oldOne) && !BROKEN.test(text(oldOne)));
+  const pilotOne = renderPlOutcome(Object.assign({}, d, { client: { id: 'cl-0', company: 'Pilot Co', plan: 'pilot', calls_promised: 2, monthly_fee: 500, term: 'monthly' }, invoice: null }));
+  assert.ok(text(pilotOne).includes('Pilot Co is on the Pilot, 2 calls in 30 days. This booking cannot make a second client.'), text(pilotOne));
+  assert.ok(!BROKEN.test(text(pilotOne)));
   assert.ok(!renderPlEnquiry(Object.assign({}, d, { booking: Object.assign({}, d.booking, { meet_link: 'https://meet.google.com/x' }) }), {}).includes('Join the call'), 'no Join for a won call');
   assert.equal(plCountry('us'), 'US'); assert.equal(plCountry('Sri Lanka'), 'Sri Lanka'); assert.equal(plCountry(null), '');
   assert.ok(plAnswers({ city: 'Austin', country: 'us' }).some((a) => a.value === 'Austin, US'));
