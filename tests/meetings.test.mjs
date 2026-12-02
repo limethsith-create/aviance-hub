@@ -551,7 +551,7 @@ test('a website booking and a meeting both land on the calendar; booked and brie
   for (const e of r.data.events) for (const f of ['key', 'source', 'id', 'startsAt', 'minutes', 'title', 'who', 'company', 'plan', 'status', 'meetLink', 'needsOutcome'])
     assert.ok(f in e, e.key + ' has ' + f);
   assert.deepEqual([a.source, a.title, a.plan, a.status, a.minutes], ['booking', 'Booked Co', '', 'booked', 30]);
-  assert.deepEqual([b.source, b.title, b.plan, b.status, b.hasBrief], ['booking', 'Brief Co', 'retired', 'brief_sent', true]);
+  assert.deepEqual([b.source, b.title, b.plan, b.status, b.hasBrief], ['booking', 'Brief Co', 'pilot', 'brief_sent', true]);
   assert.deepEqual([m.source, m.title, m.who, m.plan, m.kindWord, m.minutes], ['meeting', 'Northwind', 'Ravi Perera', 'growth', 'Strategy', 45]);
   assert.equal(a.meetLink, 'https://meet.google.com/abc-defg-hij');
 
@@ -695,24 +695,22 @@ test('the month grid: November 2026 starts on Monday 26 October and is whole wee
 });
 
 test('each plan on offer has its own colour class and its own initial; no plan and a withdrawn plan are neutral grey; a meeting takes its client\'s plan', async () => {
-  const classes = ['starter', 'growth', 'scale'].map(mtPlanClass);
-  assert.deepEqual(classes, ['mt-plan-starter', 'mt-plan-growth', 'mt-plan-scale']);
-  assert.equal(new Set(classes).size, 3);
-  /* an old call on the withdrawn plan still reads, as "Retired plan" in the neutral colour:
-     the old name is never shown and the code is never mapped to one of the three */
-  assert.equal(mtPlanClass('pilot'), 'mt-plan-none');
-  assert.equal(mtPlanWord('pilot'), 'Retired plan');
-  assert.equal(mtPlanKey('pilot'), 'retired'); assert.equal(mtPlanKey('retired'), 'retired'); assert.equal(mtPlanWord('retired'), 'Retired plan');
-  assert.deepEqual(Object.keys(MT_PLANS), ['starter', 'growth', 'scale'], 'three plans, no more');
-  assert.deepEqual(MT_PLAN_CHOICES, ['starter', 'growth', 'scale']);
-  assert.deepEqual(['pilot', 'starter', 'growth', 'scale'].map(mtPlanTag), ['R', 'S', 'G', 'Sc'], 'the initial tells them apart without colour');
+  const classes = ['pilot', 'starter', 'growth', 'scale'].map(mtPlanClass);
+  assert.deepEqual(classes, ['mt-plan-pilot', 'mt-plan-starter', 'mt-plan-growth', 'mt-plan-scale']);
+  assert.equal(new Set(classes).size, 4);
+  /* the $500 Pilot is on offer again, with a colour of its own */
+  assert.equal(mtPlanWord('pilot'), 'Pilot');
+  assert.equal(mtPlanKey('retired'), 'retired'); assert.equal(mtPlanWord('retired'), 'Retired plan');
+  assert.deepEqual(Object.keys(MT_PLANS), ['pilot', 'starter', 'growth', 'scale'], 'the pilot and three plans');
+  assert.deepEqual(MT_PLAN_CHOICES, ['pilot', 'starter', 'growth', 'scale']);
+  assert.deepEqual(['pilot', 'starter', 'growth', 'scale'].map(mtPlanTag), ['P', 'S', 'G', 'Sc'], 'the initial tells them apart without colour');
   for (const none of [null, undefined, '', 'enterprise', 'constructor']) assert.equal(mtPlanClass(none), 'mt-plan-none', String(none));
   assert.equal(mtPlanClass('Growth'), 'mt-plan-growth');
   assert.equal(mtPlanWord(null), 'No plan yet');
 
   settingsRow(); at('2026-11-24T06:00:00.000Z');
   db.clients.push({ id: 'c1', company: 'Scale Client', plan: 'scale' }, { id: 'c2', company: 'Planless Client', plan: null });
-  db.discovery_bookings.push(bk({ id: 'p', company: 'Oldplan Co', plan: 'pilot', call_at: '2026-11-25T15:00:00.000Z' }), bk({ id: 'n', company: 'Undecided Co', plan: null, call_at: '2026-11-25T16:00:00.000Z' }));
+  db.discovery_bookings.push(bk({ id: 'p', company: 'Pilot Co', plan: 'pilot', call_at: '2026-11-25T15:00:00.000Z' }), bk({ id: 'n', company: 'Undecided Co', plan: null, call_at: '2026-11-25T16:00:00.000Z' }));
   db.meetings.push(
     { id: 'm1', client_id: 'c1', kind: 'onboarding', starts_at: '2026-11-26T15:00:00.000Z', minutes: 30, status: 'booked' },
     { id: 'm2', client_id: 'c2', kind: 'review', starts_at: '2026-11-26T16:00:00.000Z', minutes: 30, status: 'booked' },
@@ -720,13 +718,12 @@ test('each plan on offer has its own colour class and its own initial; no plan a
   );
   const ev = (await mtCal('month', '2026-11-24')).data.events;
   const by = (id) => ev.find((e) => String(e.id) === id);
-  assert.equal(by('p').planClass, 'mt-plan-none'); assert.equal(by('n').planClass, 'mt-plan-none');
+  assert.equal(by('p').planClass, 'mt-plan-pilot'); assert.equal(by('n').planClass, 'mt-plan-none');
   assert.equal(by('m1').planClass, 'mt-plan-scale'); assert.equal(by('m2').planClass, 'mt-plan-none'); assert.equal(by('m3').planClass, 'mt-plan-none');
   assert.deepEqual([by('m1').kindWord, by('m2').kindWord, by('m3').kindWord, by('p').kindWord], ['Onboarding', 'Review', 'Booked sales call', ''], 'a meeting carries its kind; a discovery call does not need one');
   mt.day = '2026-11-24'; await mtLoadCal();
   const h = host('mtCalHost');
-  assert.match(h, /class="mt-chip mt-plan-none is-booking"[^>]*>.*?Oldplan Co.*?<span class="mt-tagp" title="Retired plan">R<\/span>/);
-  assert.ok(!/pilot/i.test(h), 'the withdrawn plan is never named on the calendar');
+  assert.match(h, /class="mt-chip mt-plan-pilot is-booking"[^>]*>.*?Pilot Co.*?<span class="mt-tagp" title="Pilot">P<\/span>/);
   assert.match(h, /class="mt-chip mt-plan-scale is-meeting"[^>]*>.*?Scale Client.*?<span class="mt-chip-k">Onboarding<\/span><span class="mt-tagp" title="Scale">Sc<\/span>/);
   assert.match(h, /class="mt-chip mt-plan-none is-booking"[^>]*>.*?Undecided Co/);
 
@@ -740,19 +737,17 @@ test('each plan on offer has its own colour class and its own initial; no plan a
   const ratio = (x, y) => { const [hi, lo] = [lum(x), lum(y)].sort((p, q) => q - p); return (hi + 0.05) / (lo + 0.05); };
   for (const [name, block] of [['light', light], ['dark', dark]]) {
     const v = {}; for (const m of block.matchAll(/--mt-([a-z]+)-(bg|bar|ink):(#[0-9A-Fa-f]{6})/g)) v[m[1] + '-' + m[2]] = m[3];
-    assert.equal(Object.keys(v).length, 12, name + ': three plans and no plan, three colours each');
-    const bgs = ['starter', 'growth', 'scale', 'none'].map((p2) => v[p2 + '-bg'].toUpperCase());
-    assert.equal(new Set(bgs).size, 4, name + ': four different tints');
-    const bars = ['starter', 'growth', 'scale', 'none'].map((p2) => v[p2 + '-bar'].toUpperCase());
-    assert.equal(new Set(bars).size, 4, name + ': four different bars');
-    for (const p2 of ['starter', 'growth', 'scale', 'none']) {
+    assert.equal(Object.keys(v).length, 15, name + ': the pilot, three plans and no plan, three colours each');
+    const bgs = ['pilot', 'starter', 'growth', 'scale', 'none'].map((p2) => v[p2 + '-bg'].toUpperCase());
+    assert.equal(new Set(bgs).size, 5, name + ': five different tints');
+    const bars = ['pilot', 'starter', 'growth', 'scale', 'none'].map((p2) => v[p2 + '-bar'].toUpperCase());
+    assert.equal(new Set(bars).size, 5, name + ': five different bars');
+    for (const p2 of ['pilot', 'starter', 'growth', 'scale', 'none']) {
       assert.ok(ratio(v[p2 + '-ink'], v[p2 + '-bg']) >= 4.5, `${name} ${p2}: text on tint is ${ratio(v[p2 + '-ink'], v[p2 + '-bg']).toFixed(2)}:1`);
       assert.ok(ratio(v[p2 + '-bar'], v[p2 + '-bg']) >= 2.5, `${name} ${p2}: the bar stands out from the tint (${ratio(v[p2 + '-bar'], v[p2 + '-bg']).toFixed(2)}:1)`);
     }
   }
-  for (const p2 of ['starter', 'growth', 'scale', 'none']) assert.ok(css.includes('.mt-plan-' + p2 + '{'), 'a class for ' + p2);
-  assert.ok(!/pilot/i.test(fs.readFileSync(path.join(root, 'meetings.css'), 'utf8')), 'the withdrawn plan has no colour and no mention in the stylesheet');
-  assert.equal((SRC.match(/pilot/gi) || []).length, 0, 'meetings.js does not name it either: finance.js holds the one guard');
+  for (const p2 of ['pilot', 'starter', 'growth', 'scale', 'none']) assert.ok(css.includes('.mt-plan-' + p2 + '{'), 'a class for ' + p2);
   assert.equal((css.match(/--mt-starter-bg:/g) || []).length, 2, 'defined once per theme, nowhere else');
 });
 
@@ -1207,7 +1202,7 @@ test('on a phone: dots and a count per day with the picked day listed underneath
   db.discovery_bookings.push(bk({ id: 'b1', company: 'Acme Roofing', plan: 'pilot', call_at: '2026-11-25T15:00:00.000Z' }));
   mt.day = '2026-11-24'; await mtLoadCal();
   let h = host('mtCalHost');
-  assert.match(cellOf(h, '2026-11-25'), /<span class="mt-dots" aria-hidden="true"><i class="mt-dot mt-plan-none"><\/i><b>1<\/b><\/span>/);
+  assert.match(cellOf(h, '2026-11-25'), /<span class="mt-dots" aria-hidden="true"><i class="mt-dot mt-plan-pilot"><\/i><b>1<\/b><\/span>/);
   assert.match(h, /class="mt-under"><section class="mt-daylist"><h4>Tue 24 Nov/, 'the picked day is listed under the grid');
   assert.match(visible(h), /No calls on this day/);
   // picking another day in the same month only redraws — no new read
@@ -1218,7 +1213,7 @@ test('on a phone: dots and a count per day with the picked day listed underneath
   assert.match(cellOf(h, '2026-11-25'), /^ sel"/);
   const under = h.slice(h.indexOf('class="mt-under"'));
   assert.match(visible(under), /Wed 25 Nov/); assert.match(visible(under), /8:30 pm 10:00 am ET Acme Roofing/, 'Sri Lanka time, then Eastern'); assert.match(visible(under), /Open this day/);
-  assert.match(under, /class="mt-row mt-evrow mt-plan-none is-booking"/);
+  assert.match(under, /class="mt-row mt-evrow mt-plan-pilot is-booking"/);
 
   // the week: a strip of business days and one day's list, with its free times to tap
   db.discovery_bookings.push(bk({ id: 'b2', company: 'Night Owl Co', call_at: '2026-11-25T23:00:00.000Z' }));   // Wed 6 pm ET · THURSDAY 4:30 am Colombo
@@ -1282,9 +1277,9 @@ test('the colour key is not drawn until the three-dots button is pressed; outsid
     assert.equal(mtToggleLegend(), true);
     h = host('mtCalHost');
     assert.match(h, /aria-expanded="true"/);
-    assert.match(visible(h.slice(h.indexOf('id="mtKey"'), h.indexOf('class="mt-nav"'))), /S Starter G Growth Sc Scale – No plan yet Red outline — needs an outcome Hatched band — blocked time/);
-    assert.ok(!/pilot|Retired/i.test(h.slice(h.indexOf('id="mtKey"'), h.indexOf('class="mt-nav"'))), 'only the three plans and "No plan yet" are in the key');
-    for (const k of ['starter', 'growth', 'scale', 'none']) assert.ok(h.includes('class="mt-sw mt-plan-' + k + '"'), 'a swatch for ' + k);
+    assert.match(visible(h.slice(h.indexOf('id="mtKey"'), h.indexOf('class="mt-nav"'))), /P Pilot S Starter G Growth Sc Scale – No plan yet Red outline — needs an outcome Hatched band — blocked time/);
+    assert.ok(!/Retired/i.test(h.slice(h.indexOf('id="mtKey"'), h.indexOf('class="mt-nav"'))), 'only the plans on offer and "No plan yet" are in the key');
+    for (const k of ['pilot', 'starter', 'growth', 'scale', 'none']) assert.ok(h.includes('class="mt-sw mt-plan-' + k + '"'), 'a swatch for ' + k);
     assert.equal(mtToggleLegend(), false);
     assert.ok(!host('mtCalHost').includes('mt-legend'));
     // a click inside it leaves it open; a click anywhere else, or Escape, closes it
@@ -1320,7 +1315,7 @@ test('mtAddOwn: a title is required, the email and the link are checked, and a t
   await no({ minutes: 10 }, /15, 30, 45, 60 or 90/);
   await no({ plan: 'enterprise' }, /not one of the plans/);
   /* a plan code from before the three plans: refused in a plain sentence, never saved as another plan */
-  for (const old of ['pilot', 'Pilot', 'retired']) await no({ plan: old }, old === 'retired' ? /not one of the plans/ : /^That plan is retired\. Pick Starter, Growth or Scale\.$/);
+  await no({ plan: 'retired' }, /not one of the plans/);
   assert.equal(db.meetings.length, 1, 'nothing was written');
   // taken by a website booking — the same start, or only overlapping it — or by another meeting
   await no({ startsAt: '2026-11-27T16:00:00.000Z' }, /^There is already a call at that time\.$/);
@@ -1403,7 +1398,7 @@ test('a hand-added meeting is on the calendar at once, in its plan\'s colour und
   for (const id of ['mtAddTitle', 'mtAddName', 'mtAddEmail', 'mtAddDate', 'mtAddTime', 'mtAddEt', 'mtAddLen', 'mtAddPlan', 'mtAddLink', 'mtAddErr']) assert.ok(f.includes('id="' + id + '"'), 'the form has ' + id);
   assert.match(f, /id="mtAddDate" type="date" value="2026-11-24"/); assert.match(f, /id="mtAddTime" type="time" step="300" value="12:00"/, 'it opens on the next half hour, Sri Lanka time');
   assert.match(f, /<option value="15">15 minutes<\/option><option value="30" selected>30 minutes<\/option><option value="45">45 minutes<\/option><option value="60">60 minutes<\/option><option value="90">90 minutes<\/option>/);
-  assert.match(f, /<option value="">No plan<\/option><option value="starter">Starter<\/option><option value="growth">Growth<\/option><option value="scale">Scale<\/option>/);
+  assert.match(f, /<option value="">No plan<\/option><option value="pilot">Pilot<\/option><option value="starter">Starter<\/option><option value="growth">Growth<\/option><option value="scale">Scale<\/option>/);
   assert.match(visible(f), /Time \(SL\) US Eastern \(ET\) Tue 24 Nov · 1:30 am/);
   assert.match(f, /oninput="mtAddEtLine\(\)"/);
   // the Eastern time follows what is typed

@@ -84,6 +84,7 @@ const MT_NOSHOW_DAYS = 45;      /* how far back viewNoShows looks */
 /* The three plans on offer, each with an initial, so the colour is never the only
    thing telling two plans apart. Each has its own calm colour in meetings.css. */
 const MT_PLANS = {
+  pilot:   {word:'Pilot',   tag:'P'},
   starter: {word:'Starter', tag:'S'},
   growth:  {word:'Growth',  tag:'G'},
   scale:   {word:'Scale',   tag:'Sc'}
@@ -486,7 +487,7 @@ async function mtAddOwn(a){
   const planIn = String(o.plan==null?'':o.plan).trim();
   /* a plan code from before the three plans: refused in words, never mapped to another */
   if(fnPlanRetired(planIn)) return mtErr(FN_RETIRED_SAYS);
-  if(planIn && MT_PLAN_CHOICES.indexOf(mtPlanKey(planIn)) < 0) return mtErr('That is not one of the plans. Pick Starter, Growth or Scale, or leave it empty.');
+  if(planIn && MT_PLAN_CHOICES.indexOf(mtPlanKey(planIn)) < 0) return mtErr('That is not one of the plans. Pick Pilot, Starter, Growth or Scale, or leave it empty.');
   const link = String(o.meetLink==null?'':o.meetLink).trim();
   if(link && !/^https:\/\/\S+$/i.test(link)) return mtErr('The Google Meet link has to start with https://');
 

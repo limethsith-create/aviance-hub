@@ -31,14 +31,14 @@ begin
              and (status = 'paid' or coalesce(amount_paid, 0) > 0)) then
     raise exception 'They have already paid, so the plan cannot be swapped here. Agree the change with them; it takes effect from their next month.';
   end if;
-  if v_plan not in ('starter', 'growth', 'scale') then raise exception 'Pick a plan: Starter, Growth or Scale.'; end if;
+  if v_plan not in ('pilot', 'starter', 'growth', 'scale') then raise exception 'Pick a plan: Pilot, Starter, Growth or Scale.'; end if;
   if v_term not in ('monthly', '3month') then raise exception 'The term is either monthly or 3 months.'; end if;
   select * into pp from public.plan_prices where plan = v_plan;
   if not found then raise exception 'That plan has no price yet. Add it in Settings first.'; end if;
   if coalesce(pp.three_month_fee, 0) = 0 then v_term := 'monthly'; end if;
   if v_plan = c.plan and v_term = c.term then raise exception 'They are already on that plan and term.'; end if;
 
-  v_was := initcap(c.plan) || case when c.term = '3month' then ' · 3 months' else ' · monthly' end;
+  v_was := initcap(c.plan) || case when c.plan = 'pilot' then ' · one time' when c.term = '3month' then ' · 3 months' else ' · monthly' end;
   v_fee := case when v_term = '3month' then pp.three_month_fee else pp.monthly_fee end;
   v_gross := v_fee * (case when v_term = '3month' then 3 else 1 end);
 
@@ -53,8 +53,10 @@ begin
          updated_at = now()
    where id = c.id returning * into c;
 
-  v_label := pp.label || ' · ' || pp.calls_promised || ' qualified calls a month'
-             || case when v_term = '3month' then ' · 3-month term' else ' · month 1' end;
+  v_label := case when pp.plan = 'pilot'
+                  then pp.label || ' · ' || pp.calls_promised || ' booked sales calls within 30 days of launch'
+                  else pp.label || ' · ' || pp.calls_promised || ' qualified calls a month'
+                       || case when v_term = '3month' then ' · 3-month term' else ' · month 1' end end;
   insert into public.invoices(client_id, month_id, number, gross_amount, amount, issued_on, due_on, status, sent_at, notes, is_first)
   values (c.id, null, 'AV-' || to_char(now(), 'YYYY') || '-' || nextval('public.invoice_no_seq'),
           v_gross, v_gross, current_date, current_date + 7, 'sent', now(),
@@ -77,7 +79,7 @@ begin
   insert into public.client_events(client_id, area, event, detail) values
     (c.id, 'client', 'plan_changed', jsonb_build_object(
        'words', 'Plan changed from ' || v_was || ' to ' || initcap(pp.plan)
-                || case when v_term = '3month' then ' · 3 months' else ' · monthly' end
+                || case when pp.plan = 'pilot' then ' · one time' when v_term = '3month' then ' · 3 months' else ' · monthly' end
                 || '. The earlier invoice and agreement were withdrawn and new ones sent.',
        'from', v_was, 'plan', pp.plan, 'term', v_term)),
     (c.id, 'invoice', 'sent', jsonb_build_object(

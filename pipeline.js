@@ -732,6 +732,7 @@ function renderPlOutcome(d, now) {
     /* an old client on a plan no longer on offer: said so, with none of its old terms */
     const on = fnPlanRetired(c.plan)
       ? 'a retired plan'
+      : fnPlanOnce(c.plan) ? 'the ' + plPlanWord(c.plan) + ', ' + String(c.calls_promised || 0) + ' calls in 30 days'
       : (plPlanWord(c.plan) || 'a plan') + (String(c.term) === '3month' ? ' · 3 months' : '') + ', ' + String(c.calls_promised || 0) + ' calls a month';
     return `<div class="card pl-pad pl-outcome"><b>Won — they are a client</b><p class="muted">${esc(c.company || '')} is on ${esc(on)}. This booking cannot make a second client.</p>
       ${inv ? `<p class="pl-small">${esc('Invoice ' + (inv.number || '') + ' · ' + plUsd(inv.amount) + ' ' + plInvoiceWord(inv))}</p>` : ''}
@@ -887,6 +888,7 @@ function plPriceWords(plan, term, prices) {
   const p = plPrice(plan, prices); if (!p) return '';
   const name = plPlanWord(plan);
   const calls = Number(p.calls_promised) || 0;
+  if (fnPlanOnce(plan)) return name + ' · one time — ' + calls + ' booked calls within 30 days of launch, ' + plUsd(p.monthly_fee) + ' once (' + plUsd(Number(p.monthly_fee) * 2) + ' back if missed)';
   if (plTermOf(plan, term, prices) === '3month') {
     return name + ' · 3 months — ' + calls + ' calls a month, ' + plUsd(p.three_month_fee) + ' a month (' + plUsd(Number(p.three_month_fee) * 3) + ' billed up front)';
   }

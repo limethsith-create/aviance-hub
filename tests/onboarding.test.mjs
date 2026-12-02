@@ -339,22 +339,12 @@ test('an invoice shows what is owed and nothing about a credit, even if an old r
   assert.ok(!/credit|pilot/i.test(html), 'no credit line, no old plan name');
   assert.ok(!/\$300\b/.test(html));
 });
-test('a client left on a withdrawn plan: listed as "Retired plan", and no new agreement is drafted for them', async () => {
+test('a pilot client is listed as "Pilot"', async () => {
   db.clients[0].plan = 'pilot';
-  db.agreements = [];
-  db.plan_prices.push({ plan: 'pilot', label: 'Old plan', calls_promised: 2, monthly_fee: 300, three_month_fee: null, is_recurring: false });
-  const r = await A.obDraftAgreement(ID);
-  assert.deepEqual([r.ok, r.data, r.error], [false, null, 'That plan is retired. They need to be on Starter, Growth or Scale before an agreement can be drafted.']);
-  assert.equal(db.agreements.length, 0, 'nothing was written, at any price');
   await A.obLoadList();
   const list = A.obRenderOnboarding();
-  assert.ok(list.includes('Retired plan') && !/pilot/i.test(list));
-  /* an agreement already on file for the old plan reads safely, without its old terms */
-  db.agreements = [{ id: 'a-9', booking_id: 'b-1', client_name: 'Sam Oak', client_email: 'sam@oak.com', client_company: 'Oak Roofing', plan: 'pilot', term: 'monthly', monthly_fee: 300, status: 'signed' }];
-  await A.obLoadOne(ID);
-  const one = A.obRenderOnboardingClient();
-  assert.ok(one.includes('Oak Roofing · Retired plan</p>'), 'the plan is named as retired and its old fee is not quoted');
-  assert.ok(!/pilot/i.test(one) && !/\$300\b/.test(one));
+  assert.ok(list.includes('<span class="muted">Pilot</span>'), list);
+  db.clients[0].plan = 'growth';
 });
 test('a plan reads as its name, not its code, on the list and on the agreement', async () => {
   await A.obLoadList();

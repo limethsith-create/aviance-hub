@@ -465,7 +465,7 @@ async function obDraftAgreement(clientId){
   if (existing.data.row) return obOk(existing.data.row);   // never draft twice
 
   /* a client left on a plan that is no longer sold gets no new agreement */
-  if (fnPlanRetired(cl.plan)) return obErr('That plan is retired. They need to be on Starter, Growth or Scale before an agreement can be drafted.');
+  if (fnPlanRetired(cl.plan)) return obErr('That plan is retired. Move them onto a plan on offer before an agreement can be drafted.');
   const plans = await fnPlans();
   if (!plans.ok) return obErr(plans.error);
   const p = (plans.data || []).find(x => x && x.plan === cl.plan);

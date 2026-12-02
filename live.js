@@ -133,6 +133,7 @@ const LV_KIND = {
   client_unhappy: 'Client unhappy', invoice_paid: 'Invoice paid', agreement_signed: 'Agreement signed',
   client_booked_call: 'Client booked', month_at_risk: 'Month at risk', needs_answer: 'Waiting on you',
   email_engaged: 'Email read', portal_reset: 'Password link', digest: 'Morning digest', test: 'Test',
+  pilot_won: 'Pilot sold', pilot_ended: 'Pilot ended',
 };
 function lvKindLabel(k){ return LV_KIND[k] || String(k || 'Alert').replace(/_/g, ' '); }
 
@@ -291,7 +292,7 @@ function lvBody(){
    screen draws at once rather than sitting on "Loading". */
 function viewLive(){
   lvKick();
-  return `<div id="lvHost">${lvBody()}</div><div id="lvAlertHost" class="lv-alertbox">${lvAlertsBody()}</div>`;
+  return `${typeof ntPanel === 'function' && typeof authUser !== 'undefined' && authUser && authUser.role === 'admin' ? ntPanel() : ''}<div id="lvHost">${lvBody()}</div><div id="lvAlertHost" class="lv-alertbox">${lvAlertsBody()}</div>`;
 }
 
 /* ---- keeping it live ---------------------------------------------- */

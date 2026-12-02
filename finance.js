@@ -87,8 +87,11 @@ function fnExposure(){
 
 /* ---- the plans on offer ------------------------------------------- */
 
-/* Three plans, and only three. What each one costs lives in plan_prices. */
-const FN_PLAN_WORDS = {starter:'Starter', growth:'Growth', scale:'Scale'};
+/* The $500 Pilot, then three monthly plans. What each one costs lives in plan_prices.
+   The pilot is one time: 2 booked calls within 30 days of launch, or $1,000 back. */
+const FN_PLAN_WORDS = {pilot:'Pilot', starter:'Starter', growth:'Growth', scale:'Scale'};
+/* The one plan bought once rather than by the month. */
+function fnPlanOnce(plan){ return String(plan == null ? '' : plan).toLowerCase() === 'pilot' }
 const FN_PLANS = Object.keys(FN_PLAN_WORDS);
 function fnPlanOffered(plan){ return FN_PLANS.includes(String(plan == null ? '' : plan).toLowerCase()) }
 
@@ -96,10 +99,18 @@ function fnPlanOffered(plan){ return FN_PLANS.includes(String(plan == null ? '' 
    withdrawn can still carry its code. That code is never sold, priced or named:
    every write refuses it with FN_RETIRED_SAYS and every screen shows FN_RETIRED_WORD.
    clientbook.js, pipeline.js, meetings.js and onboarding.js all ask fnPlanRetired. */
-const FN_RETIRED_PLANS = ['pilot'];
+const FN_RETIRED_PLANS = [];   /* the pilot came back in December 2026 as the $500 Pilot */
 const FN_RETIRED_WORD = 'Retired plan';
-const FN_RETIRED_SAYS = 'That plan is retired. Pick Starter, Growth or Scale.';
+const FN_RETIRED_SAYS = 'That plan is retired. Pick Pilot, Starter, Growth or Scale.';
 function fnPlanRetired(plan){ return FN_RETIRED_PLANS.includes(String(plan == null ? '' : plan).toLowerCase()) }
+
+/* One line for a plan picker. The pilot is priced once; the others by the month. */
+function fnPlanLine(p){
+  const r = p || {}, name = String(r.label || r.plan || '').trim();
+  const usd = n => '$' + Number(n || 0).toLocaleString('en-US');
+  if (fnPlanOnce(r.plan)) return name + ' — ' + (Number(r.calls_promised) || 0) + ' booked calls in 30 days, ' + usd(r.monthly_fee) + ' once';
+  return name + ' — ' + (Number(r.calls_promised) || 0) + ' calls a month, ' + usd(r.monthly_fee) + ' a month';
+}
 
 /* "growth" -> "Growth". A retired code reads "Retired plan"; anything else is ''. */
 function fnPlanWord(plan){

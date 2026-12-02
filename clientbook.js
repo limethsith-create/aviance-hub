@@ -141,6 +141,7 @@ function cbPlanWord(p){
 function cbPlanLine(plan, term, short){
   const w = cbPlanWord(plan);
   if (!w || fnPlanRetired(plan)) return w;
+  if (fnPlanOnce(plan)) return short ? w : w + ' · one time';
   return w + (term === '3month' ? (short ? ' · 3 months' : ' · 3-month term') : (short ? '' : ' · monthly'));
 }
 
@@ -774,6 +775,7 @@ function cbRenderFacts(r, x){
       '<button class="btn ghost" onclick="cbOpenFix(' + cbAttr(r.id) + ')">Fix their details</button>' +
       (cbCanRewind(c) ? '<button class="btn ghost" onclick="cbOpenPlan(' + cbAttr(r.id) + ')">Change plan</button>' +
         '<button class="btn ghost" onclick="cbOpenUndo(' + cbAttr(r.id) + ')">Undo Won</button>' : '') +
+      (cbCanUpgrade(c) ? '<button class="btn" onclick="cbOpenUpgrade(' + cbAttr(r.id) + ')">Move to a plan</button>' : '') +
     '</div>' +
   '</section>';
 }
@@ -1461,7 +1463,7 @@ async function cbOpenPlan(clientId){
   const plans = await cbPlans();
   const list = plans.ok ? plans.data : [];
   const opts = list.map(p => '<option value="' + cbE(p.plan) + '"' + (p.plan === c.plan ? ' selected' : '') + '>' +
-    cbE((cbTrim(p.label) || cbTrim(p.plan)) + ' — ' + cbInt(p.calls_promised) + ' calls a month, ' + cbUsd(p.monthly_fee) + ' a month') + '</option>').join('');
+    cbE(fnPlanLine(p)) + '</option>').join('');
   const html = '<div class="cb-add"><h3>Change their plan</h3>' +
     '<p class="cb-dim">The unpaid invoice and the agreement are withdrawn, and new ones go to ' + cbE(c.contact_email || 'them') + ' saying they replace the first.</p>' +
     (!list.length ? cbErrNote('There are no plans set up yet.') : '') +
@@ -1516,6 +1518,47 @@ async function cbSaveUndoOnce(){
   await cbAfterRewind(id);
   return r;
 }
+/* The pilot is over (or nearly): they pick a monthly plan. The database works out the
+   dates, raises the invoice, takes the $500 off inside 30 days of the pilot ending, and
+   sends the new agreement and invoice together. */
+function cbCanUpgrade(c){
+  if (!c || !cbIsAdmin() || !fnPlanOnce(c.plan)) return false;
+  if (!c.day1_on || c.ended_on) return false;
+  return ['ended', 'lost'].indexOf(String(c.stage || '')) < 0;
+}
+async function cbOpenUpgrade(clientId){
+  const one = (cb.one && cb.one[clientId]) || {};
+  const c = one.client || {};
+  const plans = await cbPlans();
+  const list = (plans.ok ? plans.data : []).filter(p => !fnPlanOnce(p.plan));
+  const opts = list.map(p => '<option value="' + cbE(p.plan) + '"' + (p.plan === 'growth' ? ' selected' : '') + '>' + cbE(fnPlanLine(p)) + '</option>').join('');
+  const html = '<div class="cb-add"><h3>Move them onto a plan</h3>' +
+    '<p class="cb-dim">Their first month on the plan starts the day after the pilot ends, or today if that has passed. ' +
+    'If the pilot ended less than 30 days ago, or is still running, their $' + cbE(String(c.monthly_fee || 500)) + ' comes off the first invoice. ' +
+    'The new agreement and invoice go to ' + cbE(c.contact_email || 'them') + ' together. Month to month.</p>' +
+    (!list.length ? cbErrNote('There are no plans set up yet.') : '') +
+    '<input type="hidden" id="cbUpId" value="' + cbE(clientId || '') + '">' +
+    '<label class="cb-lab" for="cbUpPick">Plan</label><select id="cbUpPick" class="cb-in">' + opts + '</select>' +
+    '<div class="cb-err" id="cbUpErr" role="alert"></div>' +
+    '<div class="cb-mover-btns"><button class="btn" onclick="cbSaveUpgrade()">Move them and send</button>' +
+    '<button class="btn ghost" onclick="closeModal()">Cancel</button></div></div>';
+  if (typeof openModal === 'function') openModal(html);
+  return html;
+}
+function cbSaveUpgrade(){ return coreOnce('cb:upgrade', cbSaveUpgradeOnce); }
+async function cbSaveUpgradeOnce(){
+  cbShowErr('cbUpErr', '');
+  const id = cbField('cbUpId'), plan = cbField('cbUpPick');
+  if (!plan) { cbShowErr('cbUpErr', 'Pick a plan.'); return cbErr('Pick a plan.'); }
+  const r = await cbRun(() => sb.rpc('pilot_upgrade', {p_client: id, p_plan: plan, p_term: 'monthly'}));
+  if (!r.ok) { cbShowErr('cbUpErr', r.error); return r; }
+  if (typeof closeModal === 'function') closeModal();
+  const d = r.data || {};
+  cbSay('Moved onto ' + (fnPlanWord(plan) || 'the plan') + '. Invoice ' + (d.invoice_number || '') + ' for ' + cbUsd(d.amount) +
+        (Number(d.credit) > 0 ? ' (the pilot taken off)' : '') + ' is on its way with the new agreement.');
+  await cbAfterRewind(id);
+  return r;
+}
 async function cbAfterRewind(id){
   if (cb.one) delete cb.one[id];
   cb.clients = null; cb.tried = false;
@@ -1528,7 +1571,7 @@ async function cbOpenAdd(bookingId){
   const plans = await cbPlans();
   const list = plans.ok ? plans.data : [];
   const opts = list.map(p => '<option value="' + cbE(p.plan) + '">' +
-    cbE((cbTrim(p.label) || cbTrim(p.plan)) + ' — ' + cbInt(p.calls_promised) + ' calls a month, ' + cbUsd(p.monthly_fee) + ' a month') + '</option>').join('');
+    cbE(fnPlanLine(p)) + '</option>').join('');
   const html = '<div class="cb-add"><h3>Add a client</h3>' +
     (!list.length ? cbErrNote('There are no plans set up, so there is no price to put on a client yet.') : '') +
     '<input type="hidden" id="cbAddBooking" value="' + cbE(bookingId || '') + '">' +

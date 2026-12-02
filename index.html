@@ -585,7 +585,7 @@ function hubIsClient(){return !!(authUser&&authUser.role==='client');}
 /* Screens that have to re-read when they are opened, rather than showing what
    they held last time. wuOnRender was written for this list and was never in
    it, so Ending and Data deletion showed stale numbers until a reload. */
-const RENDER_HOOKS=['mtOnRender','channelsOnRender','empOnRender','wuOnRender','lvOnRender'];
+const RENDER_HOOKS=['mtOnRender','channelsOnRender','empOnRender','wuOnRender','lvOnRender','ntOnRender'];
 function render(v){
   if(!views[v]||!authUser)return;
   if(!hubAllowed(v))v=hubProspectSeat()?'prospects':'home';
@@ -1043,6 +1043,7 @@ boot();
 <script src="onboarding.js"></script>
 <script src="money.js"></script>
 <script src="live.js"></script>
+<script src="notify.js"></script>
 <script src="calfeed.js"></script>
 <script src="digest.js"></script>
 <script src="guarantee.js"></script>
