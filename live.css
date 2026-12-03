@@ -47,3 +47,6 @@
   .lv-arow .lv-stage{grid-column:2/3}
 }
 .nt-panel{margin-bottom:14px;display:flex;flex-direction:column;align-items:flex-start;gap:8px}.nt-panel p{margin:0}
+.at-chip{display:flex;flex-direction:column;gap:2px;margin:10px 0;padding:10px 12px;border-left:3px solid var(--muted,#999);background:rgba(0,0,0,.035);font-size:13px;line-height:1.4}
+.at-chip b{font-size:14px}.at-chip span{color:var(--muted,#666)}.at-chip i{font-style:normal;font-size:11px;letter-spacing:.04em;text-transform:uppercase;color:var(--muted,#888)}
+.at-ok{border-left-color:#1E8E3E}.at-ok b{color:#1E8E3E}.at-bad{border-left-color:#D93025}.at-bad b{color:#D93025}.at-wait{border-left-color:#B07A2A}

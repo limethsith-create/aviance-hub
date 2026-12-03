@@ -1885,15 +1885,22 @@ test('a no-show and a held call each recount, and a locked month is left alone',
   assert.equal(rpcs.filter((x) => x.name === 'recount_month').length, 0, 'a locked month does not move');
 });
 
+/* a weekday a week or more ahead, 10:00 in New York: inside the calendar's open hours, never in the past */
+function futureWeekday(){
+  const d = new Date(Date.now() + 7 * 86400000);
+  while ([0, 6].includes(d.getUTCDay())) d.setUTCDate(d.getUTCDate() + 1);
+  return d.toISOString().slice(0, 10) + 'T15:00:00.000Z';
+}
+
 test('moving a booked sales call moves the money with it', async () => {
   rpcs.length = 0;
-  const when = '2026-11-24T15:00:00.000Z', to = '2026-12-02T15:00:00.000Z';
+  const when = '2026-11-24T15:00:00.000Z', to = futureWeekday();
   db.calendar_settings.push({ id: 1, open_time: '07:00', close_time: '21:00', days: [1, 2, 3, 4, 5], slot_minutes: 30, min_notice_h: 0, days_ahead: 120, us_zone: 'America/New_York', owner_zone: 'Asia/Colombo' });
   db.clients.push({ id: 'c1', company: 'Stone Roofing', plan: 'starter', calls_promised: 5, monthly_fee: 1500 });
   db.meetings.push({ id: 'm1', client_id: 'c1', kind: 'qualified', starts_at: when, minutes: 30, status: 'booked', time_zone: 'America/New_York' });
   db.qualified_calls.push({ id: 'qc1', client_id: 'c1', meeting_id: 'm1', booked_for: when, happened: false, happened_at: null });
   dbRows('client_months').push({ id: 'mo1', client_id: 'c1', month_no: 1, starts_on: '2026-11-01', ends_on: '2026-11-30', locked_at: null });
-  dbRows('client_months').push({ id: 'mo2', client_id: 'c1', month_no: 2, starts_on: '2026-12-01', ends_on: '2026-12-31', locked_at: null });
+  dbRows('client_months').push({ id: 'mo2', client_id: 'c1', month_no: 2, starts_on: '2026-12-01', ends_on: '2099-12-31', locked_at: null });
 
   const r = await mtReschedule('m1', to);
   assert.equal(r.ok, true, r.error);
@@ -1906,7 +1913,7 @@ test('moving a booked sales call moves the money with it', async () => {
 
 test('a move whose money side fails says so, and names what is wrong', async () => {
   rpcs.length = 0;
-  const when = '2026-11-24T15:00:00.000Z', to = '2026-12-02T15:00:00.000Z';
+  const when = '2026-11-24T15:00:00.000Z', to = futureWeekday();
   db.calendar_settings.push({ id: 1, open_time: '07:00', close_time: '21:00', days: [1, 2, 3, 4, 5], slot_minutes: 30, min_notice_h: 0, days_ahead: 120, us_zone: 'America/New_York', owner_zone: 'Asia/Colombo' });
   db.clients.push({ id: 'c1', company: 'Stone Roofing', plan: 'starter', calls_promised: 5, monthly_fee: 1500 });
   db.meetings.push({ id: 'm1', client_id: 'c1', kind: 'qualified', starts_at: when, minutes: 30, status: 'booked', time_zone: 'America/New_York' });
