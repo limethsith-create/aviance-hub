@@ -86,7 +86,8 @@ $n$  -- the pilot: one fee, 30 days from launch, nothing renews
       '1.3 [The 30 days start on the day your first emails go out (your launch day), not the day you sign.]');
     s3 := jsonb_build_array(
       '3.1 The fee is ' || v_fee || ', once. It is not a subscription and nothing renews.',
-      '3.2 The invoice is payable [in full within 7 days of the invoice date]. All fees are in US dollars. We start work when it is paid.');
+      '3.2 The invoice is payable [in full within 7 days of the invoice date]. All fees are in US dollars. We start work when it is paid.',
+      '3.3 Extra calls: if we book more than ' || v_calls || ' calls in the pilot, each extra booked call is $350, invoiced at the end of the pilot. There is no cap.');
     s4 := jsonb_set(s4, '{2}', to_jsonb(replace(s4->>2, 'the 14 days in 5.3 and to the month we are in', 'the 14 days in 5.2 and to the 30 days')));
     s5 := jsonb_build_array(
       '5.1 If we deliver fewer than ' || v_calls || ' booked calls within 30 days of your launch day, we pay you ' || v_double || ' back: twice what you paid.',

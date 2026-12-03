@@ -1769,6 +1769,7 @@ function mtRenderBookingPanel(d, st, error){
       ? renderPlEnquiry(d, {head: mtRenderBookingHead(d, st), brief: mtBriefSafe(d), now: mtNow()})
       : mtRenderBookingHead(d, st);
   }catch(e){ body = mtRenderBookingHead(d, st)+'<p class="mt-err" role="alert">The rest of this booking could not be drawn.</p>' }
+  if(typeof atChip==='function') body = atChip(b.attendance) + body;
   return mtPanelHTML(String(b.company||b.name||'Booking'), 'Booked on the website'+(b.source && b.source!=='website'?' · '+b.source:''), body);
 }
 function mtBriefSafe(d){
@@ -2081,7 +2082,7 @@ async function mtLoadMeeting(id){
   mt.one = {id, data};
   mtPaint('mtOneHost', mtRenderMeeting(data));
   if(mt.open === 'meeting:'+id) mtShowPanel(mtPanelHTML(mtText(m.title) || mtWho(m, client),
-    String(m.kind)==='other' && mtText(m.title) ? 'A meeting you added' : mtKindWord(m.kind), mtRenderMeeting(data)));
+    String(m.kind)==='other' && mtText(m.title) ? 'A meeting you added' : mtKindWord(m.kind), (typeof atChip==='function' ? atChip(m.attendance) : '') + mtRenderMeeting(data)));
   return mtOk(data);
 }
 /* After a button changed a meeting: the meeting again, then the calendar. */

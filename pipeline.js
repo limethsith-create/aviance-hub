@@ -747,7 +747,7 @@ function renderPlOutcome(d, now) {
   const said = s === 'held' ? 'The call is marked as done. Did they buy?'
     : s === 'no_show' ? 'Marked as nobody came. If that was the end of it, mark it lost below.' : '';
   const ask = plNeedsOutcome(b, at) && (s === 'held' || s === 'no_show') ? plOutcomeAsk(b) : '';
-  return `${renderPlMovedNote(d)}${renderPlLate(b, at)}<div class="card pl-pad pl-outcome"><b>How did it go?</b>
+  return `${renderPlMovedNote(d)}${renderPlLate(b, at)}<div class="card pl-pad pl-outcome"><b>How did it go?</b>${typeof atChip === 'function' ? atChip(b.attendance) : ''}
     ${said ? `<p class="muted">${esc(said)}</p>` : ''}
     ${ask ? `<p class="pl-small pl-warn">${esc(ask)}</p>` : ''}
     <div class="pl-acts">${s === 'held' ? '' : `<button class="btn ghost" onclick="plMarkHeld(${plAttr(id)})">Call done</button>`}
