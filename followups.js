@@ -71,10 +71,6 @@ function fuWhen(v, zone){
     return new Intl.DateTimeFormat('en-GB', o).format(d);
   } catch (e) { return d.toISOString().slice(0, 16).replace('T', ' ') + ' UTC'; }
 }
-function fuZoneLabel(z){
-  for (let i = 0; i < FU_ZONES.length; i++) if (FU_ZONES[i][0] === (z || '')) return FU_ZONES[i][1];
-  return z ? String(z).replace(/_/g, ' ') : 'US Eastern';
-}
 function fuAgo(v, now){ return coreAgo(v, '', now) }
 
 /* ================= what each follow-up shows ================= */
