@@ -249,11 +249,13 @@ test('the outcome card offers a check-back day beside Lost', async () => {
   db.discovery_bookings.push(booking({ id: 'b1', status: 'booked', call_at: iso(NOW.getTime() - 2 * H) }));
   const h = await panel('b1');
   assert.match(h, /id="plRevisit"/); assert.match(h, /type="date"/); assert.match(h, /Next quarter/);
-  assert.match(h, /min="2026-12-01"/, 'tomorrow is the first day it offers');
-  el('plLossReason').value = 'timing'; el('plRevisit').value = '2027-01-04';
+  const min = (h.match(/id="plRevisit"[^>]*min="(\d{4}-\d{2}-\d{2})"/) || [])[1];
+  assert.ok(min && min >= '2026-12-01', 'the first day it offers is tomorrow, never the past: ' + min);
+  const later = new Date(Date.now() + 60 * 86400000).toISOString().slice(0, 10);   /* always in the future */
+  el('plLossReason').value = 'timing'; el('plRevisit').value = later;
   const r = await plMarkLost('b1');
   assert.equal(r.ok, true, r.error);
-  assert.equal(db.discovery_bookings[0].revisit_on, '2027-01-04');
+  assert.equal(db.discovery_bookings[0].revisit_on, later);
   el('plRevisit').value = '';
 });
 

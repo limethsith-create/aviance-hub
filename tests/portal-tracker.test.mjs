@@ -395,7 +395,7 @@ test('a different client signing in on the same browser sees none of the last on
     n === 'portal_journey' ? journey() : n === 'portal_month' ? month() : n === 'portal_calls' ? callRows('c1') : null})};
   await pctMount(ctxA);
   assert.match(boxes.pcCalls.innerHTML, /Marcus Hale/);
-  assert.match(boxes.pcStanding.innerHTML, /booked calls/);
+  assert.match(boxes.pcStanding.innerHTML, /aria-label="(This month against your guarantee|Your guarantee)"/, 'A\'s month is drawn (its words change as the month runs; what matters here is that it is A\'s)');
   /* B signs in at once, well inside the 30 seconds, and B's rows are slow */
   let finish; const slow = new Promise(r => { finish = r });
   const p = pctMount({home: home('b'), rpc: (n) => n === 'portal_calls' ? slow : Promise.resolve({ok:true, data:null, error:''})});

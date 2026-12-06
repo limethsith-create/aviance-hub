@@ -12,6 +12,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 
+/* due in a week, always: these two must never turn late as the real calendar moves on */
+const SOON = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
+
 const root = path.join(import.meta.dirname, '..');
 
 /* ───────────── a fake supabase ───────────── */
@@ -68,8 +71,8 @@ function reset() {
     invoices: [
       { id: 'i-late', client_id: 'c1', number: 'AV-1', amount: 40, status: 'sent', sent_at: '2026-10-17T00:00:00Z', due_on: '2026-10-18', paid_at: null },
       { id: 'i-week', client_id: 'c1', number: 'AV-2', amount: 10, status: 'sent', sent_at: '2026-11-01T00:00:00Z', due_on: '2026-11-24', paid_at: null },
-      { id: 'i-soon', client_id: 'c2', number: 'AV-3', amount: 20, status: 'sent', sent_at: '2026-11-20T00:00:00Z', due_on: '2026-12-04', paid_at: null },
-      { id: 'i-draft', client_id: 'c2', number: 'AV-4', amount: 70, status: 'draft', sent_at: null, due_on: '2026-12-04', paid_at: null },
+      { id: 'i-soon', client_id: 'c2', number: 'AV-3', amount: 20, status: 'sent', sent_at: '2026-11-20T00:00:00Z', due_on: SOON, paid_at: null },
+      { id: 'i-draft', client_id: 'c2', number: 'AV-4', amount: 70, status: 'draft', sent_at: null, due_on: SOON, paid_at: null },
       { id: 'i-paid', client_id: 'c2', number: 'AV-5', amount: 30, status: 'paid', due_on: '2026-10-01', paid_at: '2026-09-30T00:00:00Z' },
       { id: 'i-void', client_id: 'c1', number: 'AV-6', amount: 999, status: 'void', due_on: '2026-01-01', paid_at: null },
     ],

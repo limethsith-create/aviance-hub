@@ -872,7 +872,7 @@ test('the history reads as dated sentences, whoever wrote the line', () => {
   assert.equal(cbEventWords({area:'meeting', event:'no_show', detail:{note:'Sam did not join'}}), 'no show — Sam did not join');
   assert.equal(cbEventWords({area:'outreach', event:'campaign_started', detail:{}}), 'campaign started');
   const h = cbRenderHistory([{at:'2026-11-20T10:00:00Z', area:'stage', event:'moved', detail:{to:'live'}}]);
-  assert.match(text(h), /20 Nov stage Moved to Live/);
+  assert.match(text(h), /20 Nov( 2026)? stage Moved to Live/, 'the year shows once it is not this year');
 });
 
 test('the small words a person reads', () => {
@@ -884,7 +884,7 @@ test('the small words a person reads', () => {
   assert.equal(cbList(['Won']), 'Won');
   assert.equal(cbList(['Won','Onboarding']), 'Won and Onboarding');
   assert.equal(cbList(['A','B','C']), 'A, B and C');
-  assert.equal(cbDate('2026-11-20'), '20 Nov');
+  assert.match(cbDate('2026-11-20'), /^20 Nov( 2026)?$/);
   assert.equal(cbDate(null), '—');
   assert.equal(cbDate('not a date'), '—');
   assert.equal(cbStageLabel('at_risk'), 'At risk');
@@ -969,8 +969,10 @@ test('Paid on the client page calls the mark_paid rule, never a table update, an
 test('cbWaiting: an unsigned agreement and an unpaid first invoice read as "Waiting on", urgent only once overdue', () => {
   const now = Date.parse('2026-11-24T12:00:00Z');
   const ag = {client_id:'c1', status:'sent'}, inv = {client_id:'c1', status:'sent', due_on:'2026-12-01'};
-  assert.deepEqual(cbWaiting(client({stage:'won'}), ag, inv, now), {code:'waiting', urgent:false, text:'Waiting on: agreement signature · payment (due 1 Dec)'});
-  assert.equal(cbWaiting(client({stage:'won'}), {status:'signed'}, inv, now).text, 'Waiting on: payment (due 1 Dec)');
+  const w0 = cbWaiting(client({stage:'won'}), ag, inv, now);
+  assert.deepEqual([w0.code, w0.urgent], ['waiting', false]);
+  assert.match(w0.text, /^Waiting on: agreement signature · payment \(due 1 Dec( 2026)?\)$/);
+  assert.match(cbWaiting(client({stage:'won'}), {status:'signed'}, inv, now).text, /^Waiting on: payment \(due 1 Dec( 2026)?\)$/);
   const late = cbWaiting(client({stage:'onboarding'}), {status:'signed'}, {status:'sent', due_on:'2026-11-20'}, now);
   assert.equal(late.urgent, true); assert.match(late.text, /overdue since 20 Nov/);
   assert.equal(cbWaiting(client({stage:'won'}), {status:'signed'}, {status:'paid'}, now), null);
@@ -1042,7 +1044,7 @@ test('the client page: phone, role, agreement, the booking and the channel, Mess
   globalThis.openEnquiry = (id) => { went = 'booking:' + id; };
   cbOpenBooking('b-7'); assert.equal(went, 'booking:b-7');
   delete globalThis.render; delete globalThis.chv; delete globalThis.openClientOnboarding; delete globalThis.openEnquiry;
-  assert.equal(cbAgreementWords({status:'sent', created_at:'2026-11-23T10:00:00Z'}), 'Sent 23 Nov, not signed yet');
+  assert.match(cbAgreementWords({status:'sent', created_at:'2026-11-23T10:00:00Z'}), /^Sent 23 Nov( 2026)?, not signed yet$/);
   assert.equal(cbAgreementWords(null), '');
 });
 
