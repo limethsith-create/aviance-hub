@@ -29,9 +29,9 @@
   .lv-stage{grid-column:2/4}
 }
 
-/* What the phone was told today: the same list, a time first, the words as sent. */
+/* Alerts today: the same list, a time first, the words as raised. */
 .lv-alertbox{margin-top:26px}
-.lv-arow{display:grid;grid-template-columns:46px 1fr auto;gap:12px;align-items:start;
+.lv-arow{display:grid;grid-template-columns:46px 1fr;gap:12px;align-items:start;
   padding:12px 16px;border-bottom:1px solid var(--border-soft)}
 .lv-arow:last-child{border-bottom:0}
 .lv-arow .lv-when{padding-top:2px}
@@ -40,12 +40,6 @@
 .lv-text{display:block;line-height:1.5;overflow-wrap:anywhere}
 .lv-arow .lv-sub{white-space:normal}
 .lv-go{font-size:var(--fs-min)}
-.lv-digest summary{cursor:pointer;line-height:1.5}
-.lv-pre{white-space:pre-wrap;font-family:inherit;font-size:var(--fs-small);color:var(--muted);margin:8px 0 0}
-@media(max-width:620px){
-  .lv-arow{grid-template-columns:46px 1fr}
-  .lv-arow .lv-stage{grid-column:2/3}
-}
 .nt-panel{margin-bottom:14px;display:flex;flex-direction:column;align-items:flex-start;gap:8px}.nt-panel p{margin:0}
 .at-chip{display:flex;flex-direction:column;gap:2px;margin:10px 0;padding:10px 12px;border-left:3px solid var(--muted,#999);background:rgba(0,0,0,.035);font-size:13px;line-height:1.4}
 .at-chip b{font-size:14px}.at-chip span{color:var(--muted,#666)}.at-chip i{font-style:normal;font-size:11px;letter-spacing:.04em;text-transform:uppercase;color:var(--muted,#888)}

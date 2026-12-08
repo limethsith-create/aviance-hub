@@ -274,6 +274,18 @@ slot. A unique index (`discovery_bookings_one_per_slot`) means the database
 itself refuses a double booking, which is what lets the page say "someone just
 took that time".
 
+## Alerts for the owner (in the hub only)
+
+There are no phone alerts: nothing sends the owner a WhatsApp, Telegram or text
+message, and there are no quiet hours, caps or morning digest (removed in
+`20261216_no_phone_alerts.sql`; the `owner-alerts` edge function and its every-minute
+job are gone).
+
+- **owner_alerts** — id int8, kind*, text*, link (a hub `#` link), dedupe_key (unique), status* (default `raised`), hits*, actor, created_at*, last_at*. Owner-read only. Kept 30 days. `mode`, `sent_at`, `sent_in`, `channel`, `attempts`, `error` are left over from the phone sender and unused.
+- **owner_alert_kinds** — kind (pk), label, mode* [instant|digest|off], skip_own*, source. `notify_owner` reads `mode = 'off'` (switches a kind off) and `skip_own` (the owner's own action raises nothing); `digest` now means nothing more than `instant`.
+- `notify_owner(kind, text, link, dedupe, count)` is the one way an alert is raised (every alert trigger, `owner_alerts_scan()` hourly, and the `site-beacon` edge function call it). It never raises. A repeat of the same dedupe key adds a hit and takes the latest words.
+- Where the owner sees them: the Live screen's **Alerts today** list (live.js) and a laptop notification for each new row while the hub is open (notify.js, over realtime).
+
 ## The mail room
 
 Nothing in the browser sends email. Anything that needs one writes a row to

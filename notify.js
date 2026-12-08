@@ -2,9 +2,9 @@
    notify.js — Aviance OS pops a notification on the owner's laptop for
    every alert, the moment it is raised.
 
-   Every alert already goes into owner_alerts (20261210_care.sql) and from
-   there to the phone. This file listens to that same table over Supabase
-   realtime (20261213_pilot.sql puts it on the feed) while the hub is open
+   Every alert goes into owner_alerts (20261210_care.sql). This file
+   listens to that table over Supabase realtime (20261213_pilot.sql puts
+   it on the feed) while the hub is open
    in any browser tab, even a background one, and shows each new row as a
    system notification. Clicking one brings the hub forward on the right
    screen. Owner only: the database refuses the rows to anyone else anyway.
@@ -44,7 +44,6 @@ function ntShape(row){
 function ntWorthShowing(row, nowMs){
   const r = row || {};
   if (!r.id || !String(r.text || '').trim()) return false;
-  if (r.kind === 'digest') return false;              /* the morning roll-up repeats what was already shown */
   const at = Date.parse(r.created_at || '');
   if (Number.isFinite(at) && (nowMs == null ? Date.now() : nowMs) - at > NT_FRESH_MS) return false;
   return true;
@@ -109,7 +108,7 @@ async function ntTurnOn(){
 }
 function ntTurnOff(){
   ntSetOff(true);
-  return ntSay(ntOk('Laptop notifications are off on this laptop. Your phone still gets them.'));
+  return ntSay(ntOk('Laptop notifications are off on this laptop. Alerts still show on the Live screen.'));
 }
 function ntSay(r){
   try { if (typeof toast === 'function') toast(r.ok ? r.data : r.error); } catch (e) {}

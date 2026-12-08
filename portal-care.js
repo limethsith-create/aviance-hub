@@ -3,7 +3,7 @@
 
    1. "Something's not right?" — a quiet link under the message box. One sentence becomes a
       request of kind 'complaint' (portal_care_raise), which alerts the owner at once as
-      client_unhappy (allowed through quiet hours), and puts the same words in their channel
+      client_unhappy, and puts the same words in their channel
       with the reply promise: a person replies here within one working day.
    2. Notice. The agreement they signed (clause 7.1, live) asks for notice BY EMAIL. A client
       who types "we want to cancel the contract" into Chat is told, plainly and before they
