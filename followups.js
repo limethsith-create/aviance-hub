@@ -246,7 +246,7 @@ function fuWarmCard(rows, now){
   if (!warm.length) {
     return `<section class="card fu-warm fu-warm-none" aria-label="Warm">
       <p class="fu-eyebrow">Warm</p>
-      <p class="fu-note">Nobody has read their page in the last ${FU_WARM_DAYS} days. When somebody does, they are listed here and your phone gets a message the first time.</p>
+      <p class="fu-note">Nobody has read their page in the last ${FU_WARM_DAYS} days. When somebody does, they are listed here, with an alert the first time.</p>
     </section>`;
   }
   const items = warm.map(r => {

@@ -45,9 +45,8 @@ test('a new alert becomes a laptop notification, once, with the kind and the fir
   assert.equal(ctx.location.hash, '#calendar');
 });
 
-test('digests, stale replays, empty rows and a bad link are not shown or followed', () => {
+test('stale replays, empty rows and a bad link are not shown or followed', () => {
   const {ctx, shown} = load();
-  assert.equal(ctx.ntShow({id: 1, kind: 'digest', text: 'x', created_at: now()}).data, false);
   assert.equal(ctx.ntShow({id: 2, kind: 'test', text: 'old', created_at: '2020-01-01T00:00:00Z'}).data, false);
   assert.equal(ctx.ntShow({id: 3, kind: 'test', text: '  ', created_at: now()}).data, false);
   assert.equal(ctx.ntShape({id: 4, kind: 'x', text: 'y', link: 'javascript:alert(1)'}).link, '');

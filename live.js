@@ -7,13 +7,10 @@
    browser is excluded: visiting the site once with ?me=1 marks it, for good,
    on that device.
 
-   The phone is told separately, by the owner-alerts edge function, twice per
-   session at most: once when somebody arrives, once if they start booking,
-   under the rules every alert obeys (quiet hours 23:00-07:00 Sri Lanka time,
-   caps, the 07:00 digest). This screen is for looking; the phone is for being
-   interrupted. Under the visitors it lists what the phone was told TODAY,
-   word for word, and what is still waiting, so a laptop can answer "what
-   did my phone say?" and "why did it not buzz?" without opening WhatsApp.
+   A visitor raises an alert twice per session at most: once when somebody
+   arrives, once if they start booking. Under the visitors this screen lists
+   every alert raised TODAY, word for word, newest first (notify.js also pops
+   each one up on the laptop as it is raised).
 
    Nothing here identifies anybody. There is no name, no email and no IP
    address until somebody actually books, at which point they appear on the
@@ -70,16 +67,13 @@ function lvWords(e){
   return m || 'Could not read who is on the site. Try again in a moment.';
 }
 
-/* ---- what the phone was told today ---------------------------------
-   owner_alerts (20261210_care.sql) is the one queue every alert goes
-   through; only the owner can read it. "Today" is the owner's own day, in
-   Sri Lanka, at the same fixed +05:30 the alert rules use (no daylight
-   saving there, so a fixed number is right and testable). A row counts as
-   today's if it happened today OR reached the phone today: what was held
-   overnight and went out in the 07:00 digest belongs to this morning. */
+/* ---- today's alerts ------------------------------------------------
+   owner_alerts (20261210_care.sql) holds every alert; only the owner can
+   read it. "Today" is the owner's own day, in Sri Lanka, at a fixed +05:30
+   (no daylight saving there, so a fixed number is right and testable). */
 
 const LV_OWNER_OFFSET_MIN = 330;
-const LV_ALERT_COLS = 'id,kind,text,link,status,mode,hits,created_at,sent_at,sent_in,channel,attempts';
+const LV_ALERT_COLS = 'id,kind,text,link,hits,created_at';
 
 /* Midnight on the owner's clock, as an ISO instant. */
 function lvDayStart(nowMs){
@@ -87,12 +81,6 @@ function lvDayStart(nowMs){
   const local = new Date(now + LV_OWNER_OFFSET_MIN * 60000);
   const midnightLocal = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate());
   return new Date(midnightLocal - LV_OWNER_OFFSET_MIN * 60000).toISOString();
-}
-
-/* Minutes since midnight on the owner's clock. */
-function lvOwnerMinutes(nowMs){
-  const t = new Date(Number(nowMs == null ? Date.now() : nowMs) + LV_OWNER_OFFSET_MIN * 60000);
-  return t.getUTCHours() * 60 + t.getUTCMinutes();
 }
 
 /* '14:05', on the owner's clock. */
@@ -107,7 +95,7 @@ async function lvAlertsLoad(nowMs){
   const seq = ++lv.alertSeq;
   const since = lvDayStart(nowMs);
   const r = await lvRun(() => sb.from('owner_alerts').select(LV_ALERT_COLS)
-    .or('created_at.gte.' + since + ',sent_at.gte.' + since)
+    .gte('created_at', since)
     .order('id', {ascending: false}).limit(100));
   if (seq !== lv.alertSeq) return lvOk(null);
   lv.alerts = r.ok ? (r.data || []) : null;
@@ -121,8 +109,8 @@ function lvAlertWords(m){
   if (/owner_alerts|does not exist|not set up yet/i.test(s)) {
     return 'The alert list is not set up yet. Run the owner alerts SQL (20261210_care.sql) in Supabase and it fills itself in.';
   }
-  if (/permission|rls|policy|cannot read/i.test(s)) return 'Only the owner can read what the phone was told.';
-  return 'Could not read today\u2019s alerts. They are still being sent; try again in a moment.';
+  if (/permission|rls|policy|cannot read/i.test(s)) return 'Only the owner can read the alerts.';
+  return 'Could not read today\u2019s alerts. Try again in a moment.';
 }
 
 /* What kind of moment, in two or three words. */
@@ -132,60 +120,34 @@ const LV_KIND = {
   client_no_show: 'Client no-show', client_message: 'Client message', client_request: 'Client request',
   client_unhappy: 'Client unhappy', invoice_paid: 'Invoice paid', agreement_signed: 'Agreement signed',
   client_booked_call: 'Client booked', month_at_risk: 'Month at risk', needs_answer: 'Waiting on you',
-  email_engaged: 'Email read', portal_reset: 'Password link', digest: 'Morning digest', test: 'Test',
+  email_engaged: 'Email read', portal_reset: 'Password link', test: 'Test',
   pilot_won: 'Launch Month sold', pilot_ended: 'Launch Month ended',
 };
 function lvKindLabel(k){ return LV_KIND[k] || String(k || 'Alert').replace(/_/g, ' '); }
 
-/* Where an alert stands, in words, and the pill colour that goes with it.
-   Quiet hours are 23:00-07:00 on the owner's clock (owner_alert_settings);
-   a waiting instant alert inside them is waiting for the morning. */
-function lvAlertState(a, nowMs){
+function lvAlertRow(a){
   const r = a || {};
-  const at = lvClock(r.sent_at);
-  const quiet = (m => m >= 23 * 60 || m < 7 * 60)(lvOwnerMinutes(nowMs));
-  /* keyed without quotes on purpose: 'sending' is a retired CLIENT stage word that only the
-     outreach files may write (tests/vocabulary.test.mjs); here it is an alert's own status */
-  const said = {
-    sent: () => ({words: 'Sent ' + at + (r.sent_in != null && String(r.sent_in) !== String(r.id) ? ', with others' : ''), tone: 'green'}),
-    digested: () => ({words: 'In the ' + (at || '07:00') + ' digest', tone: 'green'}),
-    sending: () => ({words: 'Sending now', tone: 'amber'}),
-    failed: () => ({words: 'Did not send' + (r.channel ? ' (' + r.channel + ')' : ''), tone: 'red'}),
-    off: () => ({words: 'Switched off', tone: ''}),
-  };
-  if (Object.prototype.hasOwnProperty.call(said, r.status)) return said[r.status]();
-  if (r.mode === 'digest') return {words: 'For the next digest', tone: ''};
-  return {words: quiet ? 'Waiting: quiet hours until 07:00' : 'Waiting to send', tone: 'amber'};
-}
-
-function lvAlertRow(a, nowMs){
-  const r = a || {};
-  const st = lvAlertState(r, nowMs);
   const lines = String(r.text || '').split('\n');
   const head = lines[0] || '';
   const rest = lines.slice(1).join('\n').trim();
-  const hits = Number(r.hits || 1) > 1 && r.kind !== 'digest' ? ' (x' + Number(r.hits) + ')' : '';
+  const hits = Number(r.hits || 1) > 1 ? ' (x' + Number(r.hits) + ')' : '';
   const link = /^#[A-Za-z0-9_/.:-]{1,160}$/.test(String(r.link || '')) ? String(r.link) : '';
-  const words = r.kind === 'digest'
-    ? `<details class="lv-digest"><summary>${lvEsc(head)}</summary><pre class="lv-pre">${lvEsc(rest)}</pre></details>`
-    : `<span class="lv-text">${lvEsc(head + hits)}</span>${rest ? `<span class="lv-sub">${lvEsc(rest)}</span>` : ''}`;
   return `<li class="lv-arow">
     <span class="lv-when fig">${lvEsc(lvClock(r.created_at))}</span>
-    <span class="lv-who"><span class="lv-kind">${lvEsc(lvKindLabel(r.kind))}</span>${words}${
+    <span class="lv-who"><span class="lv-kind">${lvEsc(lvKindLabel(r.kind))}</span><span class="lv-text">${lvEsc(head + hits)}</span>${
+      rest ? `<span class="lv-sub">${lvEsc(rest)}</span>` : ''}${
       link ? ` <a class="lv-go" href="${lvEsc(link)}">Open</a>` : ''}</span>
-    <span class="lv-stage"><span class="pill ${st.tone}">${lvEsc(st.words)}</span></span>
   </li>`;
 }
 
 /* The section under the visitors. Pure: lv.alerts in, HTML out. */
-function lvAlertsBody(nowMs){
-  const head = `<div class="section-head lv-ahead"><b>What your phone was told today</b>${
+function lvAlertsBody(){
+  const head = `<div class="section-head lv-ahead"><b>Alerts today</b>${
     lv.alerts && lv.alerts.length ? `<span class="count">${lv.alerts.length}</span>` : ''}</div>`;
-  const foot = `<p class="lv-foot">Quiet hours are 23:00 to 07:00 Sri Lanka time. Only an unhappy client, or a discovery call booked for the next 12 hours, comes through then; everything else waits for the 07:00 digest. Website visitors are capped at four messages an hour.</p>`;
   if (lv.alertsErr) return head + `<div class="card lv-none" role="alert"><b>${lvEsc(lv.alertsErr)}</b></div>`;
   if (lv.alerts === null) return head + `<div class="card view-loading" role="status">Looking…</div>`;
-  if (!lv.alerts.length) return head + `<div class="card lv-none"><b>Nothing yet today.</b><p>Every alert appears here the moment it is raised, with what was sent and when. If your phone says something this list does not, the list is right and the phone is old news.</p></div>` + foot;
-  return head + `<ul class="lv-list lv-alerts">${lv.alerts.map(a => lvAlertRow(a, nowMs)).join('')}</ul>` + foot;
+  if (!lv.alerts.length) return head + `<div class="card lv-none"><b>Nothing yet today.</b><p>Every alert appears here the moment it is raised.</p></div>`;
+  return head + `<ul class="lv-list lv-alerts">${lv.alerts.map(lvAlertRow).join('')}</ul>`;
 }
 
 /* ---- the badge the sidebar shows ---------------------------------- */
@@ -272,7 +234,7 @@ function lvRow(r){
 function lvEmpty(){
   return `<div class="card lv-none">
     <b>Nobody is on the site right now.</b>
-    <p>When somebody lands on aviance.online they appear here within a few seconds, and your phone gets one message. If they start booking, it gets a second one. At night those wait for the morning digest.</p>
+    <p>When somebody lands on aviance.online they appear here within a few seconds, with an alert below. If they start booking, there is a second one.</p>
   </div>`;
 }
 
@@ -301,8 +263,8 @@ function lvPaint(){
   const host = typeof document !== 'undefined' && document.getElementById('lvHost');
   if (host) host.innerHTML = lvBody();
   const box = typeof document !== 'undefined' && document.getElementById('lvAlertHost');
-  /* drawn again only when it changed, so a digest he has opened stays open
-     through the 15-second re-read */
+  /* drawn again only when it changed, so the list does not flicker on the
+     15-second re-read */
   if (box) {
     const html = lvAlertsBody();
     if (box.getAttribute('data-html') !== html) { box.innerHTML = html; box.setAttribute('data-html', html); }

@@ -7,6 +7,10 @@
 > Day 30 and the decision page, the Test run, the Dialer and My stats (the
 > owner's own cold email) are gone.
 
+> **Alerts live in the hub (December 2026).** There are no phone alerts. Every
+> alert shows on the Live screen ("Alerts today") and pops up on the laptop while
+> the hub is open (Live › Laptop notifications).
+
 The schema, the house rules and how every module is written: `SCHEMA.md`.
 
 ## The look (keep this in any change)

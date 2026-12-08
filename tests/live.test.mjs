@@ -12,7 +12,7 @@
 //   * a missing table reads as a sentence, not a stack trace
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -38,7 +38,7 @@ function shell() {
     clearInterval: (id) => { if (timers[id - 1]) timers[id - 1].live = false },
     sb: {
       from(table) {
-        const q = { table, or: null };
+        const q = { table, gte: null };
         const answer = () => table === 'owner_alerts'
           ? (alertsFail ? { data: null, error: alertsFail } : { data: alerts, error: null })
           : (failWith ? { data: null, error: failWith } : { data: rows, error: null });
@@ -46,7 +46,7 @@ function shell() {
           select: () => api,
           limit: () => api,
           order: () => api,
-          or: (f) => { q.or = f; return api },
+          gte: (c, v) => { q.gte = [c, v]; return api },
           then: (res, rej) => { asked.push(q); return Promise.resolve(answer()).then(res, rej) },
         };
         return api;
@@ -170,24 +170,19 @@ test('the beacon keeps nothing that identifies anybody', () => {
   }
   assert.ok(/user-agent/.test(fn) && /phone' : 'desktop'/.test(fn),
     'the user agent is reduced to one word and not stored');
-  // the owner's own browsing never reaches his phone
+  // the owner's own browsing never raises an alert
   assert.match(fn, /if \(!row \|\| row\.is_owner\) return/);
   // and nobody is told twice about the same session
   assert.match(fn, /if \(!row\.alerted_at\)/);
   assert.match(fn, /stage === 'booking' && !row\.booking_alerted_at/);
 });
 
-test('the beacon sends nothing when no provider is configured', () => {
-  /* Since 20261210_care.sql the beacon queues through notify_owner() and the provider
-     lives in owner-alerts, the one function that talks to a phone. */
-  const fn = read('supabase/functions/owner-alerts/index.ts');
-  assert.match(fn, /return 'no provider set'/);
-  // and a provider having a bad day never breaks a run
-  assert.match(fn, /catch \(e\) \{\s*return 'send failed/);
+test('the beacon only raises an alert in the hub; it sends nothing anywhere', () => {
   const beacon = read('supabase/functions/site-beacon/index.ts');
-  assert.match(beacon, /sb\.rpc\('notify_owner'/, 'the beacon queues, it does not send');
-  assert.equal(/api\.callmebot\.com|graph\.facebook\.com|api\.telegram\.org/.test(beacon), false,
-    'no provider is called from the beacon any more');
+  assert.match(beacon, /sb\.rpc\('notify_owner'/, 'the beacon writes the alert row');
+  assert.equal(/api\.callmebot\.com|graph\.facebook\.com|api\.telegram\.org|owner-alerts/.test(beacon), false,
+    'no provider, and no poke of a sender');
+  assert.equal(existsSync(join(root, 'supabase/functions/owner-alerts')), false, 'the phone sender is gone');
 });
 
 test('the migration keeps the owner out and sweeps old rows', () => {
@@ -200,18 +195,17 @@ test('the migration keeps the owner out and sweeps old rows', () => {
 });
 
 
-// ─────────────── what the phone was told today ───────────────
+// ─────────────── alerts today ───────────────
 
 /* 2026-11-30 at a Sri Lanka wall-clock time, as a UTC instant */
 const lk = (hh, mm = 0, day = 30) => Date.UTC(2026, 10, day, hh, mm) - 330 * 60000;
 const alert = (over = {}) => ({
   id: 10, kind: 'booking_done', text: 'Discovery call booked: Ann Lee at Zed Co. Mon 30 Nov 12:47.',
-  link: '#inquiry/abc', status: 'sent', mode: 'instant', hits: 1,
-  created_at: new Date(lk(9, 0)).toISOString(), sent_at: new Date(lk(9, 1)).toISOString(), sent_in: 10, channel: 'telegram: 200',
+  link: '#inquiry/abc', hits: 1, created_at: new Date(lk(9, 0)).toISOString(),
   ...over,
 });
 
-test("today means the owner's day in Sri Lanka, and counts what was sent today too", async () => {
+test("today means the owner's day in Sri Lanka", async () => {
   alerts = [alert()]; alertsFail = null; asked.length = 0;
   const { run } = shell();
   assert.equal(run('lvDayStart(' + lk(0, 30) + ')'), '2026-11-29T18:30:00.000Z', '00:30 in Colombo is still the 30th there');
@@ -219,62 +213,33 @@ test("today means the owner's day in Sri Lanka, and counts what was sent today t
   await run('lvAlertsLoad(' + lk(10, 0) + ')');
   const q = asked.find((x) => x.table === 'owner_alerts');
   assert.ok(q, 'the list reads owner_alerts');
-  assert.equal(q.or, 'created_at.gte.2026-11-29T18:30:00.000Z,sent_at.gte.2026-11-29T18:30:00.000Z',
-    'held overnight and sent in the 07:00 digest belongs to this morning');
+  assert.deepEqual(Array.from(q.gte), ['created_at', '2026-11-29T18:30:00.000Z'], 'raised today');
 });
 
-test('each alert shows the words the phone got, its time and where it stands', async () => {
+test('each alert shows its words, its time and a way to open it', async () => {
   alerts = [
     alert(),
-    alert({ id: 11, kind: 'site_visit', text: 'Someone is on aviance.online — Denver, US\nPage: /book', status: 'sent', sent_in: 10 }),
-    alert({ id: 12, kind: 'client_message', text: 'Mia Chen (Acme) wrote in their channel.', status: 'queued', sent_at: null, hits: 3 }),
-    alert({ id: 13, kind: 'needs_answer', status: 'queued', mode: 'digest', sent_at: null, text: '2 client calls still need a "did they show up?" answer.' }),
-    alert({ id: 14, kind: 'client_unhappy', status: 'failed', sent_at: null, channel: 'callmebot: 429', text: 'Acme made a complaint.' }),
-    alert({ id: 15, kind: 'site_visit', status: 'digested', sent_at: new Date(lk(7, 0)).toISOString(), text: 'Someone is on aviance.online' }),
+    alert({ id: 11, kind: 'site_visit', text: 'Someone is on aviance.online — Denver, US\nPage: /book' }),
+    alert({ id: 12, kind: 'client_message', text: 'Mia Chen (Acme) wrote in their channel.', hits: 3 }),
   ];
   alertsFail = null;
   const { run } = shell();
   await run('lvAlertsLoad(' + lk(10, 0) + ')');
-  const html = run('lvAlertsBody(' + lk(10, 0) + ')');
-  assert.match(html, /What your phone was told today/);
-  assert.match(html, /Discovery call booked: Ann Lee at Zed Co\./, 'the words, as sent');
+  const html = run('lvAlertsBody()');
+  assert.match(html, /Alerts today/);
+  assert.match(html, /Discovery call booked: Ann Lee at Zed Co\./, 'the words, as raised');
   assert.match(html, />09:00</, 'raised at 09:00 on his clock');
-  assert.match(html, /Sent 09:01</);
-  assert.match(html, /Sent 09:01, with others/, 'a bundled alert says so');
   assert.match(html, /Page: \/book/, 'a second line is kept, not lost');
-  assert.match(html, /wrote in their channel\. \(x3\)/, 'repeats are counted, as on the phone');
-  assert.match(html, /Waiting to send/);
-  assert.match(html, /For the next digest/);
-  assert.match(html, /Did not send \(callmebot: 429\)/, 'a failure says what the provider said');
-  assert.match(html, /In the 07:00 digest/);
+  assert.match(html, /wrote in their channel\. \(x3\)/, 'repeats are counted');
   assert.match(html, /href="#inquiry\/abc"/, 'a hub link opens the thing');
-});
-
-test('in quiet hours a waiting alert says it is waiting for the morning', async () => {
-  alerts = [alert({ status: 'queued', sent_at: null })]; alertsFail = null;
-  const { run } = shell();
-  await run('lvAlertsLoad(' + lk(23, 30) + ')');
-  assert.match(run('lvAlertsBody(' + lk(23, 30) + ')'), /Waiting: quiet hours until 07:00/);
-  assert.match(run('lvAlertsBody(' + lk(6, 59) + ')'), /Waiting: quiet hours until 07:00/);
-  assert.match(run('lvAlertsBody(' + lk(7, 0) + ')'), /Waiting to send/);
-});
-
-test('the morning digest is one row that opens to the whole message', async () => {
-  alerts = [alert({ id: 20, kind: 'digest', text: 'Good morning. Aviance, 2026-11-30:\n\nWebsite visitors: 3\n\nhttps://aviance.store/', hits: 3, link: null })];
-  alertsFail = null;
-  const { run } = shell();
-  await run('lvAlertsLoad(' + lk(8, 0) + ')');
-  const html = run('lvAlertsBody(' + lk(8, 0) + ')');
-  assert.match(html, /<details class="lv-digest"><summary>Good morning\. Aviance, 2026-11-30:<\/summary>/);
-  assert.match(html, /Website visitors: 3/);
-  assert.doesNotMatch(html, /\(x3\)/, 'the digest is not "x3"');
+  assert.doesNotMatch(html, /phone|digest|quiet hours|Waiting to send/i, 'nothing about a phone');
 });
 
 test('alert words are escaped, and only a hub link is ever a link', async () => {
   alerts = [alert({ text: 'Mia <img src=x onerror=alert(1)> wrote', link: 'javascript:alert(1)' })]; alertsFail = null;
   const { run } = shell();
   await run('lvAlertsLoad(' + lk(9, 0) + ')');
-  const html = run('lvAlertsBody(' + lk(9, 0) + ')');
+  const html = run('lvAlertsBody()');
   assert.doesNotMatch(html, /<img/);
   assert.match(html, /&lt;img/);
   assert.doesNotMatch(html, /javascript:/);
