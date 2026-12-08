@@ -133,7 +133,7 @@ const LV_KIND = {
   client_unhappy: 'Client unhappy', invoice_paid: 'Invoice paid', agreement_signed: 'Agreement signed',
   client_booked_call: 'Client booked', month_at_risk: 'Month at risk', needs_answer: 'Waiting on you',
   email_engaged: 'Email read', portal_reset: 'Password link', digest: 'Morning digest', test: 'Test',
-  pilot_won: 'Pilot sold', pilot_ended: 'Pilot ended',
+  pilot_won: 'Launch Month sold', pilot_ended: 'Launch Month ended',
 };
 function lvKindLabel(k){ return LV_KIND[k] || String(k || 'Alert').replace(/_/g, ' '); }
 

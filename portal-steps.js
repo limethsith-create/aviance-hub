@@ -2,7 +2,8 @@
    Loaded by portal.html after portal-client.js. Adds three cards drawn under journey messages:
      PC.cards.approval  an ICP / angles / copy to approve: the text, a name, Approve or Ask for changes
      PC.cards.form      the 4-question pre-call form; reads "done" once it is in
-     PC.cards.update    a small stat row for a testing day (sent · replies · rate · leading angle)
+     PC.cards.update    a small stat row for a testing day (replies · rate · leading angle; the send
+                        volume is not shown to the client)
    Rules this file keeps (same as portal-client.js):
      - Data functions return {ok, data, error} and never throw. Errors are plain words.
      - Everything from the database or a person goes through pcEsc. The *Html builders are pure.
@@ -209,7 +210,8 @@ function pstFormHtml(m, form, ui, load){
   </section>`;
 }
 
-/* a testing day: {sent, replies, leading, day} */
+/* a testing day: {sent, replies, leading, day}. `sent` is only the base of the reply rate:
+   the owner does not want the send volume put in front of the client. */
 function pstUpdateHtml(m){
   const meta = (m && m.meta) || {};
   const sent = pstNum(meta.sent), replies = pstNum(meta.replies), day = pstNum(meta.day);
@@ -219,7 +221,6 @@ function pstUpdateHtml(m){
   return `<section class="pst-card pst-update" aria-label="Testing numbers">
     <p class="pc-tag pc-red">${pcEsc(day ? 'Testing · day ' + day : 'Testing')}</p>
     <div class="pst-stats">
-      ${cell('Sent', sent == null ? '—' : sent.toLocaleString('en-US'))}
       ${cell('Replies', replies == null ? '—' : replies.toLocaleString('en-US'))}
       ${rate ? cell('Reply rate', rate) : ''}
       ${meta.leading ? cell('Leading', String(meta.leading)) : ''}

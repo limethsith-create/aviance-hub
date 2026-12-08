@@ -339,11 +339,11 @@ test('an invoice shows what is owed and nothing about a credit, even if an old r
   assert.ok(!/credit|pilot/i.test(html), 'no credit line, no old plan name');
   assert.ok(!/\$300\b/.test(html));
 });
-test('a pilot client is listed as "Pilot"', async () => {
+test('a Launch Month client (plan key pilot) is listed as "Launch Month"', async () => {
   db.clients[0].plan = 'pilot';
   await A.obLoadList();
   const list = A.obRenderOnboarding();
-  assert.ok(list.includes('<span class="muted">Pilot</span>'), list);
+  assert.ok(list.includes('<span class="muted">Launch Month</span>'), list);
   db.clients[0].plan = 'growth';
 });
 test('a plan reads as its name, not its code, on the list and on the agreement', async () => {

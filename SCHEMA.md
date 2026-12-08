@@ -39,8 +39,11 @@ sends a client to `/portal.html`.
 
 `plan_prices` is the source of truth for prices. A call counts only when it
 matched the client's ICP, the prospect showed up, and no dispute was upheld
-(`qualified_calls.counts` is a generated column). Month one short = 2x refund,
-later months = 1x. Database functions: `open_next_month(client)`,
+(`qualified_calls.counts` is a generated column). The first PAID month short =
+2x refund on the full plan price (month 1, or month 2 after a Launch Month:
+`clients.first_paid_month`), later months = 1x. A Launch Month has no call target
+and never refunds for calls; its promise is live by day 14 or 2x back
+(`launch_late_refund(client, note)`, reason `pilot_not_delivered`). Database functions: `open_next_month(client)`,
 `recount_month(month)`, `lock_month(month)`, `raise_invoice(month, due_days)`.
 Views: `v_month_standing`, `v_exposure`, `v_money`, `v_invoice_work`.
 
@@ -51,14 +54,19 @@ and `created_at timestamptz not null default now()` unless said otherwise.
 `*` marks NOT NULL. Check-constrained values are listed in brackets.
 
 ### Money (built — read only, through finance.js)
-- **plan_prices** — plan* (pk: starter|growth|scale; a leftover `pilot` row is retired and finance.js `fnPlans` never returns it), label*, calls_promised*, monthly_fee*, three_month_fee*, is_recurring*, **portal_seats** (null = unlimited), updated_at*
-  `portal_seats` is the ONE place the seat numbers live: Starter 2, Growth 4, Scale `null`. Nothing in the browser holds a number.
-- **clients** — booking_id, company*, contact_name*, contact_email*, website, plan*, term*, calls_promised*, monthly_fee*, stage*, inputs_complete_on date, day1_on date, owner_id, ended_on date, end_reason, notes, updated_at*
+- **plan_prices** — plan* (pk: pilot|starter|growth|scale), label*, calls_promised*, monthly_fee*, three_month_fee*, is_recurring*, **portal_seats** (null = unlimited), **extra_call_fee***, updated_at*
+  Offer v3 (20261215_offer_v3.sql). The KEYS stay; what a person reads is the label:
+  `pilot` = **Launch Month** ($1,000 once, 30 days, 0 calls promised, no extra-call fee),
+  `starter` = **Core** ($3,500 / $3,150 on 3 months, 10 calls, extra $400),
+  `growth` = **Growth** ($6,000 / $5,400, 20 calls, extra $350),
+  `scale` = **Enterprise** (from $11,000 / $9,900, 40 calls, extra $325).
+  `portal_seats` is the ONE place the seat numbers live: Core 2, Growth 4, Enterprise `null`. Nothing in the browser holds a number.
+- **clients** — booking_id, company*, contact_name*, contact_email*, website, plan*, term*, calls_promised*, monthly_fee*, stage*, inputs_complete_on date, day1_on date, owner_id, ended_on date, end_reason, notes, updated_at*, **first_paid_month*** (1, or 2 when month 1 was a Launch Month; `pilot_upgrade` sets it), pilot_credit, pilot_credit_used
 - **client_months** — client_id*, month_no*, starts_on* date, ends_on* date, calls_promised*, calls_delivered*, verdict*, locked_at, refund_due*
 - **qualified_calls** — client_id*, month_id, **meeting_id**, prospect_name, prospect_email, prospect_company, booked_for* timestamptz, matched_icp*, happened*, happened_at, **verdict_at**, **verdict_by**, **verdict_note**, **rsvp** [accepted|declined|tentative|no_reply], **rsvp_at**, **rsvp_source**, dispute_status*, dispute_reason, counts (generated)
   `verdict_at` is null until a person has answered "did they show up?". That is NOT the same as `happened = false`, which is a real no-show. `rsvp` is only a HINT read off the calendar invitation; it never moves the money.
 - **invoices** — client_id*, month_id, number*, gross_amount*, amount*, currency*, issued_on* date, due_on* date, status*, sent_at, paid_at, paid_via, notes
-- Retired with the $300 Pilot plan: `clients.pilot_credit`, `clients.pilot_credit_used` and `invoices.pilot_credit`. If the columns are still in the database no browser code reads or writes them, and no invoice shows a credit line.
+- The Launch Month credit: `pilot_upgrade(client, plan, term)` moves a Launch Month client onto any plan, monthly or 3-month (a 3-month term then covers months 2-4, billed up front). Inside 30 days of the Launch Month ending, what they paid for it is written to `clients.pilot_credit` and taken off that first invoice (`invoices.pilot_credit`, shown as "Launch Month credit"). `month_fee()` adds it back, so a refund is always on the full plan price. No browser code writes these columns.
 - **refunds** — client_id*, month_id, amount*, multiplier* numeric, reason*, status*, paid_at, paid_via, notes
 
 ### The journey
@@ -91,7 +99,7 @@ Until 2026-11-27 both treated only `cancelled` as freeing a slot, so every lead
 marked `lost` blocked its slot permanently and no button in the hub could release
 it. If you are reading an older migration or an older test that asserts "every
 status but cancelled holds the time", that is the old behaviour, not a rule.
-- **meetings** — client_id, booking_id, kind*, starts_at* timestamptz, minutes* (15–240), time_zone*, status*, meet_link (a trigger fills in a stand-in room when it is left empty), calendar_event_id, invited_at, reminded_24h_at, reminded_1h_at, held_at, notes, title (≤160), guest_name (≤120), guest_email (a valid email or null), plan [null|starter|growth|scale] (`pilot` is retired: meetings.js refuses it and shows an old row as "Retired plan"). **Unique index on starts_at for every meeting that is not `cancelled`**, so two live meetings can never start at the same instant; a clash comes back as duplicate key (23505) and the Calendar says "There is already a call at that time." A meeting the owner adds by hand (meetings.js `mtAddOwn`) is `kind = 'other'` with its own `title`, `guest_name`, `guest_email` and `plan`; the Calendar colours it by that `plan` and falls back to the client's company and plan when a meeting has none of its own. `kind = 'qualified'` requires `client_id`.
+- **meetings** — client_id, booking_id, kind*, starts_at* timestamptz, minutes* (15–240), time_zone*, status*, meet_link (a trigger fills in a stand-in room when it is left empty), calendar_event_id, invited_at, reminded_24h_at, reminded_1h_at, held_at, notes, title (≤160), guest_name (≤120), guest_email (a valid email or null), plan [null|pilot|starter|growth|scale] (read as Launch Month, Core, Growth, Enterprise). **Unique index on starts_at for every meeting that is not `cancelled`**, so two live meetings can never start at the same instant; a clash comes back as duplicate key (23505) and the Calendar says "There is already a call at that time." A meeting the owner adds by hand (meetings.js `mtAddOwn`) is `kind = 'other'` with its own `title`, `guest_name`, `guest_email` and `plan`; the Calendar colours it by that `plan` and falls back to the client's company and plan when a meeting has none of its own. `kind = 'qualified'` requires `client_id`.
 - **calendar_settings** — id int4 (single row, id=1), open_time* ('07:00'), close_time* ('21:00'), days* int4[] ({1,2,3,4,5}), slot_minutes* (30), min_notice_h*, days_ahead*, us_zone* ('America/New_York'), owner_zone* ('Asia/Colombo'), meeting_link, updated_at*
 - **calendar_blocks** — starts_at* timestamptz, ends_at* timestamptz, reason
 
@@ -187,7 +195,7 @@ English that the screen shows as it is.
    `portal-accept` → lands on portal.html and sees only their channel.
 
 Team (admin only):
-- `close_won(p_booking uuid, p_plan text, p_term text default 'monthly')` → `{client_id, invoice_id, agreement_id, invoice_number}`. `p_plan` in starter|growth|scale (`pilot` is retired: pipeline.js `plCloseWon` refuses it before the rule is called); `p_term` in monthly|3month. Raises 'That call is already a client.' if done twice.
+- `close_won(p_booking uuid, p_plan text, p_term text default 'monthly')` → `{client_id, invoice_id, agreement_id, invoice_number}`. `p_plan` in pilot|starter|growth|scale (Launch Month, Core, Growth, Enterprise; the Launch Month is one time and ignores the term); `p_term` in monthly|3month. Raises 'That call is already a client.' if done twice.
 - `mark_paid(p_invoice uuid, p_via text default null)` → `{invoice_id, client_id, welcome_sent boolean}`.
 - `biz_get()` → `{legal_name, address, email, wise_details, payoneer_link, kickoff_link, site}` — the business details on agreements, invoices and emails. Stand-ins until set: a value that starts with `[` is not set yet (Settings → "Payments and documents", settings.js).
 - `biz_set(p jsonb)` → the same shape; merges the keys given.
@@ -238,9 +246,10 @@ one, change it here and in `tests/vocabulary.test.mjs` in the same commit.**
 - **tasks.department** — the eight: `marketing, sales, onboarding, operations, deliverability, finance, client_success, admin`
 - **qualified_calls.rsvp** — `accepted, declined, tentative, no_reply` (Google's `needsAction` and Microsoft's `notResponded` are both folded into `no_reply` by `call_rsvp_set`)
 - **calendar_connections.provider** — `google, microsoft, calendly` · **.status** — `connected, needs_reconnect, error, revoked`
-- **plans** (plan_prices.plan, clients.plan, meetings.plan, discovery_bookings.plan, close_won `p_plan`) — `starter, growth, scale`
-  (`pilot` is retired. Old rows may still carry it. finance.js holds the one guard, `fnPlanRetired`:
-  every write refuses it with "That plan is retired. Pick Starter, Growth or Scale." and every screen shows "Retired plan".)
+- **plans** (plan_prices.plan, clients.plan, meetings.plan, discovery_bookings.plan, close_won `p_plan`) — `pilot, starter, growth, scale`
+  (read as Launch Month, Core, Growth, Enterprise: finance.js `FN_PLAN_WORDS` is the one place a key becomes a word.
+  Never rename a key: the CHECK constraints allow only these four. `fnPlanRetired` is still the guard for any
+  code that is withdrawn later; today the list is empty.)
 - **discovery_bookings.lost_reason** — `price, timing, no_budget, went_elsewhere, not_a_fit, no_show, ghosted, other`
 
 ## What the website may do

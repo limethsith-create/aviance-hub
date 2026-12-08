@@ -25,7 +25,8 @@ function load(answer) {
   return { D: (n) => vm.runInContext(n, ctx), calls };
 }
 
-const PLANS = [['starter', 'Starter'], ['starter3', 'Starter (3 months)'], ['growth', 'Growth'], ['growth3', 'Growth (3 months)'], ['scale', 'Scale'], ['scale3', 'Scale (3 months)']];
+/* documents_preview names each pack by plan_prices.label: Core, Growth, Enterprise (20261215_offer_v3.sql) */
+const PLANS = [['starter', 'Core'], ['starter3', 'Core (3 months)'], ['growth', 'Growth'], ['growth3', 'Growth (3 months)'], ['scale', 'Enterprise'], ['scale3', 'Enterprise (3 months)']];
 function pack(key, label) {
   return [
     { group: 'Agreements', key: 'agreement_' + key, type: 'agreement', title: 'Agreement — ' + label, doc: { kind: 'agreement' } },
@@ -42,19 +43,19 @@ test('the six packs on offer are all shown, each plan monthly then on its 3-mont
   const items = D('dcPrepare')(LIVE);
   assert.equal(items.length, LIVE.length);
   const groups = [...new Set(items.map((x) => x.group))];
-  assert.deepEqual(groups, ['Discovery call', 'Emails — Starter', 'Emails — Starter (3 months)', 'Emails — Growth', 'Emails — Growth (3 months)',
-    'Emails — Scale', 'Emails — Scale (3 months)', 'Agreements', 'Invoices', 'Receipts']);
+  assert.deepEqual(groups, ['Discovery call', 'Emails — Core', 'Emails — Core (3 months)', 'Emails — Growth', 'Emails — Growth (3 months)',
+    'Emails — Enterprise', 'Emails — Enterprise (3 months)', 'Agreements', 'Invoices', 'Receipts']);
   assert.deepEqual(items.filter((x) => x.group === 'Agreements').map((x) => x.title),
     PLANS.map(([, l]) => 'Agreement — ' + l));
 });
 
-test('the pilot\'s pack is shown like any plan\'s, first in line', () => {
+test('the Launch Month pack is shown like any plan\'s, first in line', () => {
   const { D } = load();
-  const items = D('dcPrepare')(LIVE.concat(pack('pilot', 'Pilot')));
-  assert.ok(items.length > LIVE.length, 'the pilot pack is kept');
-  assert.ok(items.some((x) => x.group === 'Emails — Pilot'));
+  const items = D('dcPrepare')(LIVE.concat(pack('pilot', 'Launch Month')));
+  assert.ok(items.length > LIVE.length, 'the Launch Month pack is kept');
+  assert.ok(items.some((x) => x.group === 'Emails — Launch Month'));
   const groups = [...new Set(items.map((x) => x.group))];
-  assert.equal(groups.indexOf('Emails — Pilot'), groups.indexOf('Discovery call') + 1, 'right after the discovery call');
+  assert.equal(groups.indexOf('Emails — Launch Month'), groups.indexOf('Discovery call') + 1, 'right after the discovery call');
   const r = D('dcRetired');
   for (const junk of [{}, { meta: null }, { group: 7, key: {}, title: [] }, { meta: { plan: 'pilot' } }]) assert.equal(r(junk), false);
 });

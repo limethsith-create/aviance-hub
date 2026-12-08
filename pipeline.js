@@ -732,7 +732,7 @@ function renderPlOutcome(d, now) {
     /* an old client on a plan no longer on offer: said so, with none of its old terms */
     const on = fnPlanRetired(c.plan)
       ? 'a retired plan'
-      : fnPlanOnce(c.plan) ? 'the ' + plPlanWord(c.plan) + ', ' + String(c.calls_promised || 0) + ' calls in 30 days'
+      : fnPlanOnce(c.plan) ? 'the ' + plPlanWord(c.plan) + ', one time'
       : (plPlanWord(c.plan) || 'a plan') + (String(c.term) === '3month' ? ' · 3 months' : '') + ', ' + String(c.calls_promised || 0) + ' calls a month';
     return `<div class="card pl-pad pl-outcome"><b>Won — they are a client</b><p class="muted">${esc(c.company || '')} is on ${esc(on)}. This booking cannot make a second client.</p>
       ${inv ? `<p class="pl-small">${esc('Invoice ' + (inv.number || '') + ' · ' + plUsd(inv.amount) + ' ' + plInvoiceWord(inv))}</p>` : ''}
@@ -888,7 +888,7 @@ function plPriceWords(plan, term, prices) {
   const p = plPrice(plan, prices); if (!p) return '';
   const name = plPlanWord(plan);
   const calls = Number(p.calls_promised) || 0;
-  if (fnPlanOnce(plan)) return name + ' · one time — ' + calls + ' booked calls within 30 days of launch, ' + plUsd(p.monthly_fee) + ' once (' + plUsd(Number(p.monthly_fee) * 2) + ' back if missed)';
+  if (fnPlanOnce(plan)) return name + ' · one time — 30 days to find the copy, ' + plUsd(p.monthly_fee) + ' once (live by day 14 or ' + plUsd(Number(p.monthly_fee) * 2) + ' back; any calls are a bonus)';
   if (plTermOf(plan, term, prices) === '3month') {
     return name + ' · 3 months — ' + calls + ' calls a month, ' + plUsd(p.three_month_fee) + ' a month (' + plUsd(Number(p.three_month_fee) * 3) + ' billed up front)';
   }
@@ -904,8 +904,11 @@ function plWonConfirmWords(b, plan, term, prices) {
 function plRecommendedPlan(briefRow) {
   const raw = briefRow && typeof briefRow === 'object' && 'brief' in briefRow ? briefRow.brief : null;
   const r = raw && typeof raw === 'object' ? raw.recommended_plan : null;
-  const m = /^\s*(?:the\s+\$?\d*\s*)?([a-z]+)/i.exec(String(r == null ? '' : (typeof r === 'object' ? (r.plan || r.name || '') : r)));
-  const k = m ? m[1].toLowerCase() : '';
+  const m = /^\s*(?:the\s+\$?[\d,]*\s*)?([a-z]+(?:\s+month\b)?)/i.exec(String(r == null ? '' : (typeof r === 'object' ? (r.plan || r.name || '') : r)));
+  /* the names a person reads (Launch Month, Core, Enterprise) or the keys behind them */
+  const NAMES = { 'launch month': 'pilot', core: 'starter', enterprise: 'scale' };
+  const w = m ? m[1].toLowerCase().replace(/\s+/g, ' ') : '';
+  const k = NAMES[w] || w.split(' ')[0];
   return PL_PLANS.includes(k) ? k : '';
 }
 /* A call still in the future: Won is allowed, but it is said. */

@@ -1112,7 +1112,7 @@ function dgRenderMonthEnd(data){
     '<p class="dg-note-foot">' + dgEsc(how) + '</p>' +
     (months.length
       ? '<div class="dg-head"><h3>Ready to close</h3>' +
-        '<span class="dg-sub">' + dgEsc('Locking a month is final. A short month raises its refund at the multiplier the finance side set: double in month one, that month in full after.') + '</span></div>' +
+        '<span class="dg-sub">' + dgEsc('Locking a month is final. A short month raises its refund at the multiplier the finance side set: double in the first paid month, that month in full after. A Launch Month has no call target.') + '</span></div>' +
         dgCloseTable(months, true) +
         '<p class="dg-total">' + dgEsc(d.totalRefund === null || d.totalRefund === undefined
           ? 'The total refund is not known yet.'

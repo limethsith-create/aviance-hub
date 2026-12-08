@@ -95,11 +95,12 @@ test('the pre-call form has 4 labelled questions, keeps typed answers, and reads
   assert.doesNotMatch(done, /<textarea|data-pc-act/);
 });
 
-test('the update card is a small stat row with the reply rate', () => {
+test('the update card is a small stat row with the reply rate, and never the send volume', () => {
   const html = P('pstUpdateHtml')({ meta: { sent: 180, replies: 7, leading: EVIL, day: 3 } });
   assert.ok(clean(html));
   assert.match(html, /Testing · day 3/);
-  assert.match(html, /<strong>180<\/strong>/);
+  assert.doesNotMatch(html, /180/, 'the client is not shown how many emails went out');
+  assert.doesNotMatch(html, />Sent</);
   assert.match(html, /<strong>7<\/strong>/);
   assert.match(html, /3\.9%/);
   assert.equal(P('pstUpdateHtml')({ meta: {} }), '');
