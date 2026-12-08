@@ -457,8 +457,10 @@ function cbShortBy(m){
   if (!m) return 0;
   return Math.max(0, cbInt(m.calls_promised) - cbInt(m.calls_delivered));
 }
-/* What this month would cost us if it ended today and missed: month one is double
-   the fee, any month after is that month in full (the rule finance.js enforces).
+/* What this month would cost us if it ended today and missed: the first PAID month
+   (month one, or the month after a Launch Month) is double the plan price, any month
+   after is that month in full (the rule the database enforces). A Launch Month has no
+   call target, so nothing is at stake in it.
    A month already settled carries its own refund. Nothing at stake when they are
    on track. The view's own number wins when it has one. */
 function cbStake(client, m){
@@ -466,8 +468,11 @@ function cbStake(client, m){
   if (m.at_risk != null) return cbInt(m.at_risk);
   if (m.verdict && m.verdict !== 'open') return cbInt(m.refund_due);
   if (!cbShortBy(m)) return 0;
+  if (fnPlanOnce(client && client.plan)) return 0;
+  const first = cbInt(client && client.first_paid_month) || 1, no = cbInt(m.month_no);
+  if (no > 0 && no < first) return 0;            /* the Launch Month before it */
   const fee = cbInt(client && client.monthly_fee);
-  return cbInt(m.month_no) === 1 ? fee * 2 : fee;
+  return no === first ? fee * 2 : fee;
 }
 /* EVERY month this client still has running, added up — the row's figure and the
    "At stake" tile. `cbStake` answers for ONE month, and the tile used to add up
@@ -761,8 +766,9 @@ function cbRenderFacts(r, x){
       pair('Agreement', o.agreement ? cbE(cbAgreementWords(o.agreement)) : '') +
       pair('Their booking', c.booking_id ? link('Open the discovery call', 'cbOpenBooking(' + cbAttr(c.booking_id) + ')') : '') +
       pair('Their channel', o.channel && o.channel.id ? link('Open ' + (cbTrim(o.channel.name) || 'their channel'), 'cbOpenChannel(' + cbAttr(o.channel.id) + ')') : '') +
-      pair('Promised a month', cbE(cbInt(c.calls_promised) + ' calls')) +
-      pair('Fee a month', cbE(cbUsd(r.fee))) +
+      (fnPlanOnce(c.plan)
+        ? pair('Promised', cbE('No call target: calls are a bonus')) + pair('Fee, once', cbE(cbUsd(r.fee)))
+        : pair('Promised a month', cbE(cbInt(c.calls_promised) + ' calls')) + pair('Fee a month', cbE(cbUsd(r.fee)))) +
       pair('Looked after by', r.owner ? cbE(r.owner) : '') +
       pair('Inputs signed off', c.inputs_complete_on ? cbE(cbDate(c.inputs_complete_on)) : '') +
       pair('Day one', c.day1_on ? cbE(cbDate(c.day1_on)) : '') +
@@ -776,6 +782,7 @@ function cbRenderFacts(r, x){
       (cbCanRewind(c) ? '<button class="btn ghost" onclick="cbOpenPlan(' + cbAttr(r.id) + ')">Change plan</button>' +
         '<button class="btn ghost" onclick="cbOpenUndo(' + cbAttr(r.id) + ')">Undo Won</button>' : '') +
       (cbCanUpgrade(c) ? '<button class="btn" onclick="cbOpenUpgrade(' + cbAttr(r.id) + ')">Move to a plan</button>' : '') +
+      (cbCanLateLaunch(c) ? '<button class="btn ghost" onclick="cbOpenLateLaunch(' + cbAttr(r.id) + ')">Late launch: pay double back</button>' : '') +
     '</div>' +
   '</section>';
 }
@@ -856,7 +863,8 @@ function cbEventWords(ev){
     return 'Moved ' + (d.from ? 'from ' + cbStageLabel(d.from) + ' ' : '') + 'to ' + cbStageLabel(d.to) +
       (cbTrim(d.note) ? ' — ' + cbTrim(d.note) : '');
   }
-  if (area === 'client' && name === 'added') return fnPlanRetired(d.plan) || !cbPlanWord(d.plan) ? 'Added as a client.' : 'Added as a client on the ' + cbPlanWord(d.plan) + ' plan.';
+  if (area === 'client' && name === 'added') return fnPlanRetired(d.plan) || !cbPlanWord(d.plan) ? 'Added as a client.'
+    : fnPlanOnce(d.plan) ? 'Added as a client on the ' + cbPlanWord(d.plan) + '.' : 'Added as a client on the ' + cbPlanWord(d.plan) + ' plan.';
   /* Anything another module wrote: its own words if it gave any, else the name. */
   if (cbTrim(d.words)) return cbTrim(d.words);
   if (cbTrim(d.note))  return name.replace(/_/g,' ') + ' — ' + cbTrim(d.note);
@@ -1518,9 +1526,10 @@ async function cbSaveUndoOnce(){
   await cbAfterRewind(id);
   return r;
 }
-/* The pilot is over (or nearly): they pick a monthly plan. The database works out the
-   dates, raises the invoice, takes the $500 off inside 30 days of the pilot ending, and
-   sends the new agreement and invoice together. */
+/* The Launch Month is over (or nearly): they pick a plan, monthly or 3 months. The
+   database works out the dates, raises the invoice (all 3 months up front on a 3-month
+   term), takes what they paid for the Launch Month off it inside 30 days of the Launch
+   Month ending, and sends the new agreement and invoice together. */
 function cbCanUpgrade(c){
   if (!c || !cbIsAdmin() || !fnPlanOnce(c.plan)) return false;
   if (!c.day1_on || c.ended_on) return false;
@@ -1533,12 +1542,16 @@ async function cbOpenUpgrade(clientId){
   const list = (plans.ok ? plans.data : []).filter(p => !fnPlanOnce(p.plan));
   const opts = list.map(p => '<option value="' + cbE(p.plan) + '"' + (p.plan === 'growth' ? ' selected' : '') + '>' + cbE(fnPlanLine(p)) + '</option>').join('');
   const html = '<div class="cb-add"><h3>Move them onto a plan</h3>' +
-    '<p class="cb-dim">Their first month on the plan starts the day after the pilot ends, or today if that has passed. ' +
-    'If the pilot ended less than 30 days ago, or is still running, their $' + cbE(String(c.monthly_fee || 500)) + ' comes off the first invoice. ' +
-    'The new agreement and invoice go to ' + cbE(c.contact_email || 'them') + ' together. Month to month.</p>' +
+    '<p class="cb-dim">Their first month on the plan starts the day after the Launch Month ends, or today if that has passed. ' +
+    'If the Launch Month ended less than 30 days ago, or is still running, their ' + cbE(cbUsd(c.monthly_fee || 0)) + ' comes off the first invoice, on a monthly or a 3-month plan. ' +
+    'The guarantee is still twice the full plan price if that first month comes up short. ' +
+    'The new agreement and invoice go to ' + cbE(c.contact_email || 'them') + ' together.</p>' +
     (!list.length ? cbErrNote('There are no plans set up yet.') : '') +
     '<input type="hidden" id="cbUpId" value="' + cbE(clientId || '') + '">' +
     '<label class="cb-lab" for="cbUpPick">Plan</label><select id="cbUpPick" class="cb-in">' + opts + '</select>' +
+    '<label class="cb-lab" for="cbUpTerm">Term</label><select id="cbUpTerm" class="cb-in">' +
+      '<option value="monthly" selected>Monthly, 14 days\' notice to end</option>' +
+      '<option value="3month">Three months, billed up front</option></select>' +
     '<div class="cb-err" id="cbUpErr" role="alert"></div>' +
     '<div class="cb-mover-btns"><button class="btn" onclick="cbSaveUpgrade()">Move them and send</button>' +
     '<button class="btn ghost" onclick="closeModal()">Cancel</button></div></div>';
@@ -1549,13 +1562,47 @@ function cbSaveUpgrade(){ return coreOnce('cb:upgrade', cbSaveUpgradeOnce); }
 async function cbSaveUpgradeOnce(){
   cbShowErr('cbUpErr', '');
   const id = cbField('cbUpId'), plan = cbField('cbUpPick');
+  const term = cbField('cbUpTerm') === '3month' ? '3month' : 'monthly';
   if (!plan) { cbShowErr('cbUpErr', 'Pick a plan.'); return cbErr('Pick a plan.'); }
-  const r = await cbRun(() => sb.rpc('pilot_upgrade', {p_client: id, p_plan: plan, p_term: 'monthly'}));
+  const r = await cbRun(() => sb.rpc('pilot_upgrade', {p_client: id, p_plan: plan, p_term: term}));
   if (!r.ok) { cbShowErr('cbUpErr', r.error); return r; }
   if (typeof closeModal === 'function') closeModal();
   const d = r.data || {};
   cbSay('Moved onto ' + (fnPlanWord(plan) || 'the plan') + '. Invoice ' + (d.invoice_number || '') + ' for ' + cbUsd(d.amount) +
-        (Number(d.credit) > 0 ? ' (the pilot taken off)' : '') + ' is on its way with the new agreement.');
+        (Number(d.credit) > 0 ? ' (the Launch Month taken off)' : '') + ' is on its way with the new agreement.');
+  await cbAfterRewind(id);
+  return r;
+}
+
+/* The Launch Month promise: live by day 14 (the kickoff call + 14 days), or twice what
+   they paid goes back. Shown while they are on the Launch Month; the database checks the
+   dates, refuses if they were on time or it is not day 14 yet, and raises it only once. */
+function cbCanLateLaunch(c){
+  if (!c || !cbIsAdmin() || !fnPlanOnce(c.plan)) return false;
+  return !c.ended_on && ['ended', 'lost'].indexOf(String(c.stage || '')) < 0;
+}
+function cbOpenLateLaunch(clientId){
+  const one = (cb.one && cb.one[clientId]) || {};
+  const c = one.client || {};
+  const html = '<div class="cb-add"><h3>Late launch: pay double back</h3>' +
+    '<p class="cb-dim">Their Launch Month promised campaigns live by day 14 (14 days after the kickoff call). If they were not, ' +
+    cbE(cbUsd((Number(c.monthly_fee) || 0) * 2)) + ', twice what they paid, is owed back to them. This raises that refund; you pay it from Money.</p>' +
+    '<input type="hidden" id="cbLateId" value="' + cbE(clientId || '') + '">' +
+    '<label class="cb-lab" for="cbLateNote">Note (optional)</label><input id="cbLateNote" class="cb-in" type="text" maxlength="300" placeholder="Why it was late">' +
+    '<div class="cb-err" id="cbLateErr" role="alert"></div>' +
+    '<div class="cb-mover-btns"><button class="btn" onclick="cbSaveLateLaunch()">Raise the refund</button>' +
+    '<button class="btn ghost" onclick="closeModal()">Cancel</button></div></div>';
+  if (typeof openModal === 'function') openModal(html);
+  return html;
+}
+function cbSaveLateLaunch(){ return coreOnce('cb:late', cbSaveLateLaunchOnce); }
+async function cbSaveLateLaunchOnce(){
+  cbShowErr('cbLateErr', '');
+  const id = cbField('cbLateId');
+  const r = await fnLaunchLateRefund(id, cbField('cbLateNote'));
+  if (!r.ok) { cbShowErr('cbLateErr', r.error); return r; }
+  if (typeof closeModal === 'function') closeModal();
+  cbSay('Refund of ' + cbUsd(r.data && r.data.amount) + ' raised. It is owed to them until you pay it from Money.');
   await cbAfterRewind(id);
   return r;
 }
@@ -1611,7 +1658,7 @@ async function cbSaveAddOnce(){
 
 /* ===================== 10. PORTAL SEATS AND THEIR CALENDAR ===================== */
 /* Seats: a seat is one person of this client who can sign in to the portal.
-   Starter 2, Growth 4, Scale unlimited — and those numbers are NOT written
+   Core 2, Growth 4, Enterprise unlimited — and those numbers are NOT written
    here. They live in plan_prices.portal_seats and come back from
    portal_seat_state(); this file only draws what it is told, so changing a plan
    changes the screen. The limit itself is enforced in the database, twice (when

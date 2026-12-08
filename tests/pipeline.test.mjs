@@ -144,9 +144,9 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
 const text = (h) => String(h || '').replace(/<[^>]*>/g, ' ').replace(/&[a-z#0-9]+;/gi, ' ').replace(/\s+/g, ' ').trim();
 const BROKEN = /\bundefined\b|\bNaN\b|\[object Object\]|Invalid Date/;
 const PRICES = [
-  { plan: 'starter', label: 'Starter', calls_promised: 5, monthly_fee: 1500, three_month_fee: 1200, is_recurring: true },
+  { plan: 'starter', label: 'Core', calls_promised: 5, monthly_fee: 1500, three_month_fee: 1200, is_recurring: true },
   { plan: 'growth', label: 'Growth', calls_promised: 10, monthly_fee: 3000, three_month_fee: 2400, is_recurring: true },
-  { plan: 'scale', label: 'Scale', calls_promised: 15, monthly_fee: 4500, three_month_fee: 3600, is_recurring: true },
+  { plan: 'scale', label: 'Enterprise', calls_promised: 15, monthly_fee: 4500, three_month_fee: 3600, is_recurring: true },
 ];
 const booking = (o) => Object.assign({ id: 'b-' + nextId++, name: 'Dana Smith', email: 'dana@acme.test', company: 'Acme Roofing', website: 'acme.test', role: 'Founder', city: 'Austin', country: 'US', industry: 'Roofing', budget: '$5k', decision_maker: true, goal: 'More booked calls', timeline: 'This month', current_lead_gen: 'Referrals', call_at: '2026-11-25T10:00:00Z', minutes: 30, timezone: 'America/Chicago', source: 'website', status: 'new', score: 72, created_at: '2026-11-20T09:00:00Z' }, o);
 function fresh(seedPrices = true) {
@@ -465,7 +465,7 @@ test('the won picker: the pilot and the three plans, the booking\'s plan already
   fresh();
   const h = renderPlWonPicker(booking({ id: 'b1', plan: 'growth', email: 'dana@acme.test' }), { open: true });
   const t = text(h);
-  for (const w of ['Starter', 'Growth', 'Scale', 'Monthly', '3 months', 'Mark won and send the pack', 'dana@acme.test']) assert.ok(t.includes(w), 'missing: ' + w);
+  for (const w of ['Core', 'Growth', 'Enterprise', 'Launch Month', 'Monthly', '3 months', 'Mark won and send the pack', 'dana@acme.test']) assert.ok(t.includes(w), 'missing: ' + w);
   assert.equal((h.match(/<option value="(pilot|starter|growth|scale)"/g) || []).length, 4, 'the pilot and three plans');
   assert.match(h, /<option value="growth" selected>Growth<\/option>/);
   assert.equal((h.match(/ selected/g) || []).length, 1);
@@ -477,8 +477,8 @@ test('the won picker: the pilot and the three plans, the booking\'s plan already
   // closed until Won is clicked, which is how the panel draws it
   assert.match(renderPlWonPicker(booking({ id: 'b1' }), {}), /id="plWonPick"[^>]*display:none/);
   // a booking made for the pilot: it is preselected and priced once
-  const pil = renderPlWonPicker(booking({ id: 'b1', plan: 'pilot' }), { open: true, prices: PRICES.concat([{ plan: 'pilot', calls_promised: 2, monthly_fee: 500, three_month_fee: 0 }]) });
-  assert.match(pil, /<option value="pilot" selected>Pilot<\/option>/);
+  const pil = renderPlWonPicker(booking({ id: 'b1', plan: 'pilot' }), { open: true, prices: PRICES.concat([{ plan: 'pilot', calls_promised: 0, monthly_fee: 1000, three_month_fee: 0 }]) });
+  assert.match(pil, /<option value="pilot" selected>Launch Month<\/option>/);
   // no plan on the booking, a plan the list does not know, nothing at all
   for (const b of [booking({ id: 'b1', plan: null }), booking({ id: 'b1', plan: 'platinum' }), {}, null]) {
     const x = renderPlWonPicker(b, { open: true });
@@ -499,7 +499,7 @@ test('Won opens the picker, keeps the term for every plan on offer, and confirmi
     el('plPlan').value = 'starter'; el('plTerm').value = 'monthly';
     assert.equal(plOpenWon(), true);
     assert.equal(el('plWonPick').style.display, '');
-    assert.equal(el('plWonPrice').textContent, 'Starter · monthly — 5 calls a month, $1,500 a month');
+    assert.equal(el('plWonPrice').textContent, 'Core · monthly — 5 calls a month, $1,500 a month');
     el('plPlan').value = 'growth'; el('plTerm').value = '3month'; plWonTermShow();
     assert.equal(el('plWonPrice').textContent, 'Growth · 3 months — 10 calls a month, $2,400 a month ($7,200 billed up front)');
     assert.equal(plOpenWon(), false, 'clicking Won again tucks it away');
@@ -533,25 +533,31 @@ test('the won picker shows the price beside the button, preselects the recommend
   fresh();
   /* the offer, plan by plan: calls a month, the monthly price, and the 3-month price billed up front */
   assert.deepEqual(['starter', 'growth', 'scale'].map((p) => plPriceWords(p, 'monthly', PRICES)), [
-    'Starter · monthly — 5 calls a month, $1,500 a month',
+    'Core · monthly — 5 calls a month, $1,500 a month',
     'Growth · monthly — 10 calls a month, $3,000 a month',
-    'Scale · monthly — 15 calls a month, $4,500 a month']);
+    'Enterprise · monthly — 15 calls a month, $4,500 a month']);
   assert.deepEqual(['starter', 'growth', 'scale'].map((p) => plPriceWords(p, '3month', PRICES)), [
-    'Starter · 3 months — 5 calls a month, $1,200 a month ($3,600 billed up front)',
+    'Core · 3 months — 5 calls a month, $1,200 a month ($3,600 billed up front)',
     'Growth · 3 months — 10 calls a month, $2,400 a month ($7,200 billed up front)',
-    'Scale · 3 months — 15 calls a month, $3,600 a month ($10,800 billed up front)']);
+    'Enterprise · 3 months — 15 calls a month, $3,600 a month ($10,800 billed up front)']);
   assert.deepEqual(['starter', 'growth', 'scale'].map((p) => plFirstInvoice(p, '3month', PRICES)), [3600, 7200, 10800]);
-  /* the pilot is priced once, and a 3-month term is never offered for it */
-  const withPilot = PRICES.concat([{ plan: 'pilot', label: 'The $500 Pilot', calls_promised: 2, monthly_fee: 500, three_month_fee: 0 }]);
-  assert.equal(plPriceWords('pilot', '3month', withPilot), 'Pilot · one time — 2 booked calls within 30 days of launch, $500 once ($1,000 back if missed)');
-  assert.equal(plFirstInvoice('pilot', '3month', withPilot), 500);
-  assert.equal(plWonConfirmWords({ email: 'r@b.test' }, 'pilot', '3month', withPilot), 'Send the agreement and the $500 invoice to r@b.test?');
-  assert.equal(plPlanWord('pilot'), 'Pilot');
+  /* the Launch Month is priced once, and a 3-month term is never offered for it */
+  const withPilot = PRICES.concat([{ plan: 'pilot', label: 'Launch Month', calls_promised: 0, monthly_fee: 1000, three_month_fee: 0 }]);
+  assert.equal(plPriceWords('pilot', '3month', withPilot), 'Launch Month · one time — 30 days to find the copy, $1,000 once (live by day 14 or $2,000 back; any calls are a bonus)');
+  assert.equal(plFirstInvoice('pilot', '3month', withPilot), 1000);
+  assert.equal(plWonConfirmWords({ email: 'r@b.test' }, 'pilot', '3month', withPilot), 'Send the agreement and the $1,000 invoice to r@b.test?');
+  assert.equal(plPlanWord('pilot'), 'Launch Month');
   assert.equal(plPriceWords('growth', 'monthly', []), '', 'no price list, no made-up price');
   assert.equal(plWonConfirmWords({ email: 'riley@brightline.test' }, 'growth', 'monthly', PRICES), 'Send the agreement and the $3,000 invoice to riley@brightline.test?');
   assert.equal(plWonConfirmWords({ email: 'r@b.test' }, 'growth', '3month', PRICES), 'Send the agreement and the $7,200 invoice to r@b.test?');
   assert.equal(plRecommendedPlan({ brief: { recommended_plan: 'Growth — budget fits and they want consistent volume' } }), 'growth');
   assert.equal(plRecommendedPlan({ brief: { recommended_plan: 'The $500 Pilot first, to prove it' } }), 'pilot');
+  /* the research engine may still say the old names; the new ones are read too */
+  assert.equal(plRecommendedPlan({ brief: { recommended_plan: 'Launch Month first, to find the copy' } }), 'pilot');
+  assert.equal(plRecommendedPlan({ brief: { recommended_plan: 'The $1,000 Launch Month' } }), 'pilot');
+  assert.equal(plRecommendedPlan({ brief: { recommended_plan: 'Core monthly — prove it, then grow' } }), 'starter');
+  assert.equal(plRecommendedPlan({ brief: { recommended_plan: 'Enterprise' } }), 'scale');
+  assert.equal(plRecommendedPlan({ brief: { recommended_plan: 'Starter — prove it, then upgrade' } }), 'starter');
   assert.equal(plRecommendedPlan({ brief: { recommended_plan: 'whatever' } }), '');
   assert.equal(plRecommendedPlan(null), '');
 
@@ -595,8 +601,8 @@ test('after Won: the invoice line and Open client; capitalised plan; the country
   assert.ok(t.includes('Invoice AV-2026-1001 · $3,000 sent'));
   assert.ok(h.includes('plOpenClient(&quot;cl-1&quot;)') && t.includes('Open client →'));
   assert.ok(text(renderPlOutcome(Object.assign({}, d, { client: Object.assign({}, d.client, { term: '3month' }) }))).includes('Acme Roofing is on Growth · 3 months, 10 calls a month'));
-  const pilotOne = renderPlOutcome(Object.assign({}, d, { client: { id: 'cl-0', company: 'Pilot Co', plan: 'pilot', calls_promised: 2, monthly_fee: 500, term: 'monthly' }, invoice: null }));
-  assert.ok(text(pilotOne).includes('Pilot Co is on the Pilot, 2 calls in 30 days. This booking cannot make a second client.'), text(pilotOne));
+  const pilotOne = renderPlOutcome(Object.assign({}, d, { client: { id: 'cl-0', company: 'Pilot Co', plan: 'pilot', calls_promised: 0, monthly_fee: 1000, term: 'monthly' }, invoice: null }));
+  assert.ok(text(pilotOne).includes('Pilot Co is on the Launch Month, one time. This booking cannot make a second client.'), text(pilotOne));
   assert.ok(!BROKEN.test(text(pilotOne)));
   assert.ok(!renderPlEnquiry(Object.assign({}, d, { booking: Object.assign({}, d.booking, { meet_link: 'https://meet.google.com/x' }) }), {}).includes('Join the call'), 'no Join for a won call');
   assert.equal(plCountry('us'), 'US'); assert.equal(plCountry('Sri Lanka'), 'Sri Lanka'); assert.equal(plCountry(null), '');

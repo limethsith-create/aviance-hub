@@ -135,9 +135,12 @@ const PP_STEPS = [
   ['Day 14', 'Live', 'The full campaign goes out on the proven message, and calls start landing on your calendar.'],
   ['Every month', 'Your number', 'Lists rebuilt and re-verified, copy rewritten, replies handled, calls booked. The guarantee runs every month.']
 ];
+/* [name, calls a month, monthly, a month on a 3-month term, 'from' when the price is a floor] */
 const PP_PLANS = [
-  ['Starter', 5, 1500, 1200], ['Growth', 10, 3000, 2400], ['Scale', 15, 4500, 3600]
+  ['Core', 10, 3500, 3150, ''], ['Growth', 20, 6000, 5400, ''], ['Enterprise', 40, 11000, 9900, 'from ']
 ];
+/* The way in before a plan: one time, 30 days, no call target. */
+const PP_LAUNCH = { fee: 1000, back: 2000 };
 function ppUsd(n){ return '$' + String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',') }
 
 function ppPageHtml(d, token){
@@ -149,7 +152,7 @@ function ppPageHtml(d, token){
   const h = ppHead(x.template, first, coWords);
   const stopHref = '#' + token + '?stop';
   const rows = PP_PLANS.map(p => `<tr><th scope="row">${p[0]}</th><td class="pp-fig">${p[1]}</td>
-      <td class="pp-fig">${ppUsd(p[2])}</td><td class="pp-fig">${ppUsd(p[3])}</td><td class="pp-fig pp-back">${ppUsd(p[2] * 2)}</td></tr>`).join('');
+      <td class="pp-fig">${p[4]}${ppUsd(p[2])}</td><td class="pp-fig">${p[4]}${ppUsd(p[3])}</td><td class="pp-fig pp-back">${p[4]}${ppUsd(p[2] * 2)}</td></tr>`).join('');
   const steps = PP_STEPS.map((s, i) => `<li class="pp-step mo-in" style="--mo-i:${i + 6}">
       <span class="pp-when">${ppEsc(s[0])}</span><b>${ppEsc(s[1])}</b><p>${ppEsc(s[2])}</p></li>`).join('');
   const booked = x.booked ? `<p class="pp-booked" role="status">You have a call booked with us. See you there. This page stays here if you want it.</p>` : '';
@@ -172,7 +175,7 @@ function ppPageHtml(d, token){
       <section class="pp-sec pp-wrap" aria-labelledby="ppS1">
         <p class="pp-num">01</p>
         <h2 id="ppS1">What we would do for ${ppEsc(coWords)}</h2>
-        <p>We build and run the whole cold email engine, end to end: domains, warmed inboxes, verified lists, the copy, the sending and the replies. You get one thing from it: <strong>qualified sales calls on your calendar, 5, 10 or 15 a month.</strong> You pay for calls that happen, not for emails sent.</p>
+        <p>We build and run the whole cold email engine, end to end: domains, warmed inboxes, verified lists, the copy, the sending and the replies. You get one thing from it: <strong>qualified sales calls on your calendar, 10, 20 or 40 a month.</strong> You pay for calls that happen, not for emails sent.</p>
         <ol class="pp-steps">${steps}</ol>
       </section>
 
@@ -182,14 +185,15 @@ function ppPageHtml(d, token){
         <div class="pp-two">
           <p class="pp-big"><span class="pp-fig">2&times;</span></p>
           <div>
-            <p class="pp-answer">Miss your number in month one and we pay you back <strong>double</strong> that month's fee. Miss it in any month after, and that month is refunded in full.</p>
+            <p class="pp-answer">Miss your number in your first paid month and we pay you back <strong>double</strong> that month's plan price. Miss it in any month after, and that month is refunded in full.</p>
             <p>Money in your account, not a credit and not extra calls later. A qualified call is a decision-maker at a company on the list you sign off, who booked a time and showed up. No-shows do not count toward your number. It is all written into the agreement before the first invoice.</p>
           </div>
         </div>
         <div class="pp-tw"><table class="pp-table">
-          <thead><tr><th scope="col">Plan</th><th scope="col">Calls a month</th><th scope="col">Monthly</th><th scope="col">On a 3-month term</th><th scope="col">Back if we miss month one</th></tr></thead>
+          <thead><tr><th scope="col">Plan</th><th scope="col">Calls a month</th><th scope="col">Monthly</th><th scope="col">On a 3-month term</th><th scope="col">Back if we miss the first paid month</th></tr></thead>
           <tbody>${rows}</tbody></table></div>
-        <p class="pp-small">No setup fee. Live 14 days after kickoff. The 3-month term is 20% off, and the guarantee covers every month either way.</p>
+        <p class="pp-small">No setup fee. Live 14 days after kickoff. The 3-month term is 10% off and commits you for 3 months; a monthly plan ends on 14 days' notice. The guarantee covers every month either way.</p>
+        <p class="pp-small">Not ready for a plan? Start with the <strong>Launch Month</strong>: ${ppUsd(PP_LAUNCH.fee)} once, 30 days to find the copy that works for your market. Live by day 14 or ${ppUsd(PP_LAUNCH.back)} back. Any calls we book in it are a bonus, and the ${ppUsd(PP_LAUNCH.fee)} comes off your first invoice if you carry on, monthly or for 3 months.</p>
       </section>
 
       <section class="pp-close pp-wrap" aria-labelledby="ppS3">

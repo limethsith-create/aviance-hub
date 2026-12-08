@@ -13,9 +13,12 @@
 
 /* ===================== 0. STATE ===================== */
 const dc={items:[],loaded:false,loading:false,err:null,pick:null,seq:0};
-const DC_GROUP_ORDER=['Discovery call','Emails — Pilot','Emails — Starter','Emails — Starter (3 months)','Emails — Growth','Emails — Growth (3 months)',
-  'Emails — Scale','Emails — Scale (3 months)','Agreements','Invoices','Receipts','Chat messages','Problems'];
-/* Three plans are on offer: Starter, Growth, Scale. A database that has not had its
+const DC_GROUP_ORDER=['Discovery call','Emails — Launch Month','Emails — Core','Emails — Core (3 months)','Emails — Growth','Emails — Growth (3 months)',
+  'Emails — Enterprise','Emails — Enterprise (3 months)',
+  /* the names a database without 20261215_offer_v3.sql still sends */
+  'Emails — Pilot','Emails — Starter','Emails — Starter (3 months)','Emails — Scale','Emails — Scale (3 months)',
+  'Agreements','Invoices','Receipts','Chat messages','Problems'];
+/* The Launch Month and three plans: Core, Growth, Enterprise. A database that has not had its
    latest update may still send a pack for the retired one-off plan; anything that
    names it (group, key, title or meta.plan) is left out, so the owner is never shown
    a document that can no longer be sold. */

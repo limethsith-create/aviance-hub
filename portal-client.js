@@ -124,7 +124,7 @@ function pcCleanBody(text){
 }
 
 /* The guarantee in one line, for the foot of every invoice and receipt. */
-const PC_GUARANTEE = 'Miss your agreed number of calls in month one and we refund twice that month’s fee. Miss it in any later month and we refund that month in full. Money back, not credit.';
+const PC_GUARANTEE = 'Miss your agreed number of calls in your first paid month and we refund twice that month’s plan price. Miss it in any later month and we refund that month in full. Money back, not credit.';
 
 /* The two halves of a term line, for the invoice table, which sets them on
    their own rows so the term and the saving each read at a glance:

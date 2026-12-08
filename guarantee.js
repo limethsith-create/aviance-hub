@@ -218,8 +218,8 @@ function guBoard(standing, exposure, now){
 /* The first day of a month at nothing delivered from which no plan can finish
    on its number. Pure, and it answers the question the old day-20 warning was
    guessing at: with nothing delivered the pace ratio is total/remaining, which
-   does not depend on the plan at all — so the day is the same for Starter,
-   Growth and Scale, and it is not day 20. For a 30-day month it is day 21. */
+   does not depend on the plan at all — so the day is the same for Core,
+   Growth and Enterprise, and it is not day 20. For a 30-day month it is day 21. */
 function guLostFromDay(total){
   const tot = Math.max(1, Math.round(Number(total) || 0));
   for (let el = 1; el <= tot; el++) {
@@ -333,7 +333,7 @@ function guBoardHtml(b){
     ? '<p class="gu-fail">' + guEsc('The all-months exposure total did not come through, so the reconciliation below is a dash rather than a zero.') + '</p>'
     : '<p class="gu-recon">' + guEsc('For comparison, the database’s own all-months total: ' + guUsdOr(d.dbAtRiskTotal) +
         ' across ' + guNumOr(d.dbOpenMonths) + (d.dbOpenMonths === 1 ? ' open month' : ' open months') + ', of which ' + guUsdOr(d.dbAtRiskMonthOne) +
-        ' is month one at double the fee. That figure counts every open month on the book — including months that have not started and months that ended and were never closed — so it is bigger than the headline on purpose. The headline is only the money a decision today can still move.') + '</p>';
+        ' is month one at double the fee (a client who came from a Launch Month has their double on month two, and the database counts it there). That figure counts every open month on the book — including months that have not started and months that ended and were never closed — so it is bigger than the headline on purpose. The headline is only the money a decision today can still move.') + '</p>';
 
   return '<section class="gu" aria-label="What is promised this month">' +
     '<div class="gu-head"><h3>What is promised this month</h3>' +

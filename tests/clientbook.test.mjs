@@ -72,9 +72,9 @@ vm.runInThisContext(fs.readFileSync(path.join(root, 'clientbook.js'), 'utf8'), {
 
 /* ───────────── fixtures ───────────── */
 const PLANS = [
-  {plan:'starter', label:'Starter', calls_promised:5,  monthly_fee:1500, three_month_fee:1200, is_recurring:true},
-  {plan:'growth',  label:'Growth',  calls_promised:10, monthly_fee:3000, three_month_fee:2400, is_recurring:true},
-  {plan:'scale',   label:'Scale',   calls_promised:15, monthly_fee:4500, three_month_fee:3600, is_recurring:true},
+  {plan:'starter', label:'Core',       calls_promised:10, monthly_fee:3500,  three_month_fee:3150, is_recurring:true, extra_call_fee:400},
+  {plan:'growth',  label:'Growth',     calls_promised:20, monthly_fee:6000,  three_month_fee:5400, is_recurring:true, extra_call_fee:350},
+  {plan:'scale',   label:'Enterprise', calls_promised:40, monthly_fee:11000, three_month_fee:9900, is_recurring:true, extra_call_fee:325},
 ];
 const client = (o={}) => ({
   id:'c1', company:'Stone Roofing', contact_name:'Sam Stone', contact_email:'sam@stone.test',
@@ -262,8 +262,8 @@ test('cbAddClient takes the fee and the promise from plan_prices — never from 
   }));
   assert.equal(r.ok, true);
   const p = seen('clients','insert')[0].payload;
-  assert.equal(p.monthly_fee, 3000, 'Growth monthly, straight from plan_prices');
-  assert.equal(p.calls_promised, 10);
+  assert.equal(p.monthly_fee, 6000, 'Growth monthly, straight from plan_prices');
+  assert.equal(p.calls_promised, 20);
   assert.equal(p.plan, 'growth');
   assert.equal(p.term, 'monthly');
   assert.equal(p.stage, 'won', 'a new client starts at Won');
@@ -273,7 +273,7 @@ test('cbAddClient takes the fee and the promise from plan_prices — never from 
   /* the 3-month term takes the 3-month price from the same row */
   calls = [];
   await cbAddClient({company:'Harbor Co', contactName:'Pat Lee', contactEmail:'pat@harbor.test', plan:'growth', term:'3month'});
-  assert.equal(seen('clients','insert')[0].payload.monthly_fee, 2400);
+  assert.equal(seen('clients','insert')[0].payload.monthly_fee, 5400);
   assert.equal(seen('clients','insert')[0].payload.term, '3month');
 
   /* a plan with no 3-month price falls back to its monthly one */
@@ -287,12 +287,12 @@ test('cbAddClient takes the fee and the promise from plan_prices — never from 
   calls = [];
   /* a plan nobody has heard of is told what the plans are */
   const unknown = await cbAddClient({company:'Old Co', contactName:'A B', contactEmail:'a@b.test', plan:'platinum', term:'monthly'});
-  assert.equal(unknown.error, 'Pick a plan: Starter, Growth and Scale.');
+  assert.equal(unknown.error, 'Pick a plan: Core, Growth and Enterprise.');
   assert.equal(seen('clients','insert').length, 0);
   tables['plan_prices.select'] = () => ({data:PLANS, error:null});
 
   /* every plan on offer prices itself, on both terms, straight from the offer */
-  const OFFER = {starter:[5,1500,1200], growth:[10,3000,2400], scale:[15,4500,3600]};
+  const OFFER = {starter:[10,3500,3150], growth:[20,6000,5400], scale:[40,11000,9900]};
   assert.deepEqual(PLANS.map(x => x.plan), Object.keys(OFFER));
   for (const plan of PLANS) {
     for (const term of ['monthly','3month']) {
@@ -319,7 +319,7 @@ test('cbAddClient writes the first stage line and a line in their history', asyn
   const ev = seen('client_events','insert')[0].payload;
   assert.equal(ev.area, 'client');
   assert.equal(ev.event, 'added');
-  assert.equal(ev.detail.monthly_fee, 1500);
+  assert.equal(ev.detail.monthly_fee, 3500);
   assert.equal(ev.detail.from_booking, null);
 });
 
@@ -338,7 +338,7 @@ test('cbAddClient can start from a discovery_bookings row and fill the gaps', as
   assert.equal(p.contact_email, 'dana@ridgeline.test');
   assert.equal(p.website, 'ridgeline.test');
   assert.equal(p.booking_id, 'b9');
-  assert.equal(p.monthly_fee, 4500, 'still priced from plan_prices');
+  assert.equal(p.monthly_fee, 11000, 'still priced from plan_prices');
   assert.equal(seen('client_stage_history','insert')[0].payload.note, 'Added from their discovery call.');
 
   /* a booking that is gone */
@@ -355,7 +355,7 @@ test('cbAddClient asks plainly for what is missing, and never guesses a price', 
 
   const noPlan = await cbAddClient({company:'X', contactName:'A B', contactEmail:'a@b.test'});
   assert.equal(noPlan.ok, false);
-  assert.equal(noPlan.error, 'Pick a plan: Starter, Growth and Scale.');
+  assert.equal(noPlan.error, 'Pick a plan: Core, Growth and Enterprise.');
   assert.equal(seen('clients','insert').length, 0, 'no client without a price');
 
   /* no plans at all: say so rather than invent a number */
@@ -804,12 +804,15 @@ test('the add form offers the real plans and their real prices, and saves what w
   tables['profiles.select'] = () => ({data:[], error:null});
 
   const form = await cbOpenAdd();
-  assert.match(text(form), /Starter — 5 calls a month, \$1,500 a month Growth — 10 calls a month, \$3,000 a month Scale — 15 calls a month, \$4,500 a month/);
-  /* the pilot is offered, priced once */
-  tables['plan_prices.select'] = () => ({data:[{plan:'pilot', label:'The $500 Pilot', calls_promised:2, monthly_fee:500, three_month_fee:0}].concat(PLANS), error:null});
+  assert.match(text(form), /Core — 10 calls a month, \$3,500 a month Growth — 20 calls a month, \$6,000 a month Enterprise — 40 calls a month, \$11,000 a month/);
+  /* the Launch Month is offered, priced once, with no call target */
+  tables['plan_prices.select'] = () => ({data:[{plan:'pilot', label:'Launch Month', calls_promised:0, monthly_fee:1000, three_month_fee:0}].concat(PLANS), error:null});
   const withPilot = await cbOpenAdd();
   assert.equal((withPilot.match(/<option value="(pilot|starter|growth|scale)"/g) || []).length, 4);
-  assert.match(text(withPilot), /The \$500 Pilot — 2 booked calls in 30 days, \$500 once/);
+  assert.match(text(withPilot), /Launch Month — 30 days to find the copy, \$1,000 once \(live by day 14 or twice the fee back\)/);
+  /* an old label in the database never reaches the screen: the name is the code's */
+  tables['plan_prices.select'] = () => ({data:[{plan:'pilot', label:'The $500 Pilot', calls_promised:2, monthly_fee:500, three_month_fee:0}].concat(PLANS), error:null});
+  assert.doesNotMatch(text(await cbOpenAdd()), /Pilot|Starter|Scale/);
   tables['plan_prices.select'] = () => ({data:PLANS, error:null});
   assert.ok(!/99|hard/.test(form.replace(/\$[\d,]+/g,'')), 'no price typed into the markup');
   /* and there is ONE filter, not two: cbPlans is finance.js's fnPlans, so the
@@ -826,7 +829,7 @@ test('the add form offers the real plans and their real prices, and saves what w
   assert.equal(r.ok, true);
   const p = seen('clients','insert')[0].payload;
   assert.equal(p.company, 'Harbor Co');
-  assert.equal(p.monthly_fee, 2400);
+  assert.equal(p.monthly_fee, 5400);
   assert.equal(fields.modal, null, 'the form closed');
   assert.deepEqual(toasts, ['Harbor Co is in the book']);
 
@@ -865,7 +868,7 @@ test('the history reads as dated sentences, whoever wrote the line', () => {
     'Moved from Won to Onboarding — Inputs agreed');
   assert.equal(cbEventWords({area:'stage', event:'moved', detail:{to:'won'}}), 'Moved to Won');
   assert.equal(cbEventWords({area:'client', event:'added', detail:{plan:'growth'}}), 'Added as a client on the Growth plan.');
-  assert.equal(cbEventWords({area:'client', event:'added', detail:{plan:'pilot'}}), 'Added as a client on the Pilot plan.');
+  assert.equal(cbEventWords({area:'client', event:'added', detail:{plan:'pilot'}}), 'Added as a client on the Launch Month.');
   assert.equal(cbEventWords({area:'client', event:'added', detail:{}}), 'Added as a client.', 'no plan on the line: no "the  plan"');
   /* another module's line: its own words when it gave any */
   assert.equal(cbEventWords({area:'invoice', event:'sent', detail:{words:'Invoice AV-2026-11 sent for $3,000.'}}), 'Invoice AV-2026-11 sent for $3,000.');
@@ -985,10 +988,11 @@ test('cbWaiting: an unsigned agreement and an unpaid first invoice read as "Wait
   assert.match(text(page), /Growth/, 'the plan is capitalised in the list');
 });
 
-test('a pilot client reads "Pilot · one time", and only the owner sees Move to a plan once it has launched', async () => {
-  assert.equal(cbPlanWord('pilot'), 'Pilot');
-  assert.equal(cbPlanLine('pilot', '3month'), 'Pilot · one time');
-  assert.equal(cbPlanLine('pilot', 'monthly', true), 'Pilot');
+test('a Launch Month client reads "Launch Month · one time", and only the owner sees Move to a plan once it has launched', async () => {
+  assert.equal(cbPlanWord('pilot'), 'Launch Month');
+  assert.deepEqual(['starter', 'growth', 'scale'].map(cbPlanWord), ['Core', 'Growth', 'Enterprise']);
+  assert.equal(cbPlanLine('pilot', '3month'), 'Launch Month · one time');
+  assert.equal(cbPlanLine('pilot', 'monthly', true), 'Launch Month');
   assert.deepEqual([cbPlanLine('growth', 'monthly'), cbPlanLine('growth', '3month'), cbPlanLine('growth', 'monthly', true), cbPlanLine('growth', '3month', true)],
     ['Growth · monthly', 'Growth · 3-month term', 'Growth', 'Growth · 3 months']);
   assert.equal(cbCanUpgrade({plan:'pilot', stage:'live', day1_on:'2026-12-01'}), true);
@@ -999,28 +1003,70 @@ test('a pilot client reads "Pilot · one time", and only the owner sees Move to 
   globalThis.authUser = {uid:'u2', name:'Staff', role:'employee'};
   assert.equal(cbCanUpgrade({plan:'pilot', stage:'live', day1_on:'2026-12-01'}), false, 'staff never see it');
   globalThis.authUser = was;
-  tables['clients.select'] = () => ({data:[client({plan:'pilot', stage:'live', day1_on:'2026-12-01', calls_promised:2, monthly_fee:500})], error:null});
+  tables['clients.select'] = () => ({data:[client({plan:'pilot', stage:'live', day1_on:'2026-12-01', calls_promised:0, monthly_fee:1000})], error:null});
   await cbLoadOne('c1', true);
   cbOpenId = 'c1';
   const t = text(viewClient());
-  assert.ok(t.includes('Plan Pilot · one time'), t);
+  assert.ok(t.includes('Plan Launch Month · one time'), t);
+  assert.ok(t.includes('No call target: calls are a bonus'), t);
   assert.ok(t.includes('Move to a plan'));
+  assert.ok(t.includes('Late launch: pay double back'));
   assert.ok(!/undefined|NaN/.test(t));
 });
 
-test('Move to a plan calls pilot_upgrade month to month and says what was sent', async () => {
+test('Move to a plan calls pilot_upgrade, monthly or on 3 months, and says what was sent', async () => {
   rpcs = [];
-  fields.cbUpId = 'c1'; fields.cbUpPick = 'growth';
+  fields.cbUpId = 'c1'; fields.cbUpPick = 'growth'; fields.cbUpTerm = 'monthly';
   tables['rpc.pilot_upgrade'] = () => ({data:null, error:{message:'Their pilot has not launched yet.'}});
   let r = await cbSaveUpgrade();
   assert.equal(r.ok, false);
   assert.match(fields['err:cbUpErr'], /not launched/);
-  tables['rpc.pilot_upgrade'] = () => ({data:{client_id:'c1', invoice_number:'AV-2026-9', amount:2500, credit:500}, error:null});
+  tables['rpc.pilot_upgrade'] = () => ({data:{client_id:'c1', invoice_number:'AV-2026-9', amount:5000, credit:1000}, error:null});
   tables['clients.select'] = () => ({data:[client()], error:null});
   r = await cbSaveUpgrade();
   assert.equal(r.ok, true);
   assert.deepEqual(rpcs.filter(x => x.name === 'pilot_upgrade').at(-1).args, {p_client:'c1', p_plan:'growth', p_term:'monthly'});
-  assert.ok(toasts.some(t => /Moved onto Growth\. Invoice AV-2026-9 for \$2,500 \(the pilot taken off\)/.test(t)), toasts.join(' | '));
+  assert.ok(toasts.some(t => /Moved onto Growth\. Invoice AV-2026-9 for \$5,000 \(the Launch Month taken off\)/.test(t)), toasts.join(' | '));
+  /* the $1,000 credit is not only for monthly plans: a 3-month term goes through the same rule */
+  fields.cbUpTerm = '3month';
+  tables['rpc.pilot_upgrade'] = () => ({data:{client_id:'c1', invoice_number:'AV-2026-10', amount:15200, credit:1000, term:'3month'}, error:null});
+  r = await cbSaveUpgrade();
+  assert.equal(r.ok, true);
+  assert.deepEqual(rpcs.filter(x => x.name === 'pilot_upgrade').at(-1).args, {p_client:'c1', p_plan:'growth', p_term:'3month'});
+  assert.ok(toasts.some(t => /Invoice AV-2026-10 for \$15,200 \(the Launch Month taken off\)/.test(t)), toasts.join(' | '));
+  /* anything else in the term box is month to month, never passed through */
+  fields.cbUpTerm = '12month';
+  await cbSaveUpgrade();
+  assert.equal(rpcs.filter(x => x.name === 'pilot_upgrade').at(-1).args.p_term, 'monthly');
+});
+
+test('the modal says the Launch Month credit works on a 3-month plan too, and offers both terms', async () => {
+  tables['plan_prices.select'] = () => ({data:[{plan:'pilot', label:'Launch Month', calls_promised:0, monthly_fee:1000, three_month_fee:0}].concat(PLANS), error:null});
+  tables['clients.select'] = () => ({data:[client({plan:'pilot', stage:'live', day1_on:'2026-12-01', calls_promised:0, monthly_fee:1000})], error:null});
+  await cbLoadOne('c1', true);
+  const html = await cbOpenUpgrade('c1');
+  assert.match(text(html), /\$1,000 comes off the first invoice, on a monthly or a 3-month plan/);
+  assert.match(text(html), /twice the full plan price/);
+  assert.match(html, /<option value="3month">/);
+  assert.doesNotMatch(html, /<option value="pilot"/, 'the Launch Month is not a plan to move onto');
+  tables['plan_prices.select'] = () => ({data:PLANS, error:null});
+});
+
+test('Late launch raises the double refund through launch_late_refund and says so', async () => {
+  rpcs = [];
+  fields.cbLateId = 'c1'; fields.cbLateNote = 'Domains were late';
+  tables['rpc.launch_late_refund'] = () => ({data:null, error:{message:'Day 14 is 15 Dec. They are not late yet.'}});
+  let r = await cbSaveLateLaunch();
+  assert.equal(r.ok, false);
+  assert.match(fields['err:cbLateErr'], /not late yet/);
+  tables['rpc.launch_late_refund'] = () => ({data:{client_id:'c1', refund_id:'r9', amount:2000}, error:null});
+  r = await cbSaveLateLaunch();
+  assert.equal(r.ok, true);
+  assert.deepEqual(rpcs.filter(x => x.name === 'launch_late_refund').at(-1).args, {p_client:'c1', p_note:'Domains were late'});
+  assert.ok(toasts.some(t => /Refund of \$2,000 raised/.test(t)), toasts.join(' | '));
+  assert.equal(cbCanLateLaunch({plan:'growth', stage:'live'}), false, 'a plan earns a free month instead');
+  assert.equal(cbCanLateLaunch({plan:'pilot', stage:'ended'}), false);
+  assert.equal(cbCanLateLaunch({plan:'pilot', stage:'onboarding'}), true);
 });
 
 test('the client page: phone, role, agreement, the booking and the channel, Message them and the onboarding checklist', async () => {

@@ -526,15 +526,16 @@ test('a plan code becomes a word in exactly one place, and that place is finance
   assert.equal(C('cbPlanWord')('nonsense'), 'Nonsense', 'and only differs in the fallback');
 
   const O = load(['finance.js', 'onboarding.js']);
-  assert.equal(O('obPlanWord')('scale'), 'Scale');
+  assert.equal(O('obPlanWord')('scale'), 'Enterprise');
   const P = load(['finance.js', 'pipeline.js']);
-  assert.equal(P('plPlanWord')('starter'), 'Starter');
+  assert.equal(P('plPlanWord')('starter'), 'Core');
+  assert.equal(P('plPlanWord')('pilot'), 'Launch Month');
 
   /* and nobody keeps their own list of the plans' names */
   for (const f of ['clientbook.js', 'pipeline.js', 'onboarding.js', 'digest.js', 'wrapup.js',
     'journey.js', 'prospects.js', 'team.js', 'settings.js', 'core.js']) {
     const src = read(f).replace(/\/\*[\s\S]*?\*\//g, '');
-    assert.ok(!/starter\s*:\s*'Starter'|'Starter'\s*,\s*'Growth'/.test(src),
+    assert.ok(!/starter\s*:\s*'(Starter|Core)'|'(Starter|Core)'\s*,\s*'Growth'/.test(src),
       f + ' keeps its own copy of the plan names; finance.js owns them');
   }
 });

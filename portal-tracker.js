@@ -206,6 +206,8 @@ function pctMonthNorm(m, j, now){
     band: 'none', rate: null,
     starts: starts ? pctKey(starts) : '', ends: ends ? pctKey(ends) : '',
     launch: jn.launch, toLaunch: jn.days, live: jn.live, label: x ? String(x.plan_label || '') : '',
+    /* the Launch Month (plan key 'pilot'): no call target, so no pace, no "behind", no refund for calls */
+    launchMonth: !!x && String(x.plan || '').toLowerCase() === 'pilot',
     /* Whether the month is settled. Only portal_month() and a row read with
        locked_at say so; an answer without the field cannot tell, and keeps the
        old reading. */
@@ -264,6 +266,10 @@ function pctMonthNorm(m, j, now){
   return out;
 }
 
+/* What a client on a plan is promised, and what a client on the Launch Month is promised. */
+const PCT_GUARANTEE = 'Miss your agreed number of calls in your first paid month and we refund twice that month’s plan price. Miss it in any later month and we refund that month in full. Money back, not credit.';
+const PCT_LAUNCH_PROMISE = 'Your Launch Month is 30 days to find the copy that works for your market. Your campaigns are live by day 14, or we pay you back twice what you paid. There is no call target: every call we book is a bonus.';
+
 const PCT_STAMP = { met: 'Guarantee met', ontrack: 'On track', behind: 'Behind', short: 'Refund due', closing: 'Final count', before: '' };
 
 function pctStandingNote(n){
@@ -279,10 +285,33 @@ function pctStandingNote(n){
   return '';
 }
 
+/* The Launch Month in place of the standing line: calls booked so far (all a bonus),
+   the days left, and the one promise it carries. Pure. */
+function pctLaunchMonthHtml(n, opts){
+  const o = opts || {};
+  const today = pctDay(pctKey(o.now instanceof Date ? o.now : new Date()));
+  const end = n.ends ? pctDay(n.ends) : null;
+  const left = end && today ? Math.round((end - today) / PCT_DAY_MS) : null;
+  const got = Math.max(0, Math.round(pctNum(n.delivered)));
+  return '<section class="pcg pcg-soon" aria-label="Your Launch Month">' +
+    '<div class="pcg-in">' +
+      '<p class="pc-tag pcg-eyebrow">Launch Month' + (n.starts ? ' · ' + pctEsc(pctDate(n.starts)) + '–' + pctEsc(pctDate(n.ends)) : '') + '</p>' +
+      '<p class="pcg-rule" aria-hidden="true"></p>' +
+      '<div class="pcg-row">' +
+        '<p class="pcg-fig"><b>' + pctEsc(pctFig(got)) + '</b><span>' + (got === 1 ? 'call booked, a bonus' : 'calls booked, all a bonus') + '</span></p>' +
+        (left == null ? ''
+          : left < 0 ? '<p class="pcg-fig pcg-days pcg-fig-words"><b>Ended</b><span>' + pctEsc(pctDate(n.ends)) + '</span></p>'
+          : '<p class="pcg-fig pcg-days"><b>' + pctEsc(pctFig(left)) + '</b><span>' + (left === 1 ? 'day left' : 'days left') + '</span></p>') +
+      '</div>' +
+      '<p class="pcg-note">' + pctEsc(PCT_LAUNCH_PROMISE) + '</p>' +
+    '</div></section>';
+}
+
 /* The standing line. Pure. '' when there is nothing honest to say yet. */
 function pctStandingHtml(month, opts){
   const o = opts || {};
   const n = month && month.state ? month : pctMonthNorm(null, null, o.now);
+  if (n.launchMonth) return pctLaunchMonthHtml(n, o);
   if (n.have) {
     const red = n.state === 'behind' || n.state === 'short';
     /* the same words as the Calls tab: this number is the calls that COUNTED */
@@ -347,7 +376,7 @@ function pctStandingHtml(month, opts){
              : '<p class="pcg-fig pcg-fig-words"><b>Not started</b><span>month one</span></p>') +
         (days != null ? '<p class="pcg-fig pcg-days"><b>' + pctEsc(pctFig(days)) + '</b><span>' + (days === 1 ? 'day to launch' : 'days to launch') + '</span></p>' : '') +
       '</div>' +
-      '<p class="pcg-note">' + pctEsc('The clock starts on launch day' + (when ? ', ' + when : '') + '. Miss the number in month one and we refund twice that month’s fee — money back, not credit.') + '</p>' +
+      '<p class="pcg-note">' + pctEsc('The clock starts on launch day' + (when ? ', ' + when : '') + '. Miss the number in your first paid month and we refund twice that month’s plan price — money back, not credit.') + '</p>' +
     '</div></section>';
 }
 
@@ -521,7 +550,7 @@ function pctCampaignEmptyHtml(month, opts){
     '<h2 class="pcte-h">' + pctEsc(head) + '</h2>' +
     '<p class="pcte-lede">' + pctEsc(lede) + '</p>' +
     pctStepsHtml(steps) +
-    '<p class="pcte-guar">' + pctEsc('Miss your agreed number of calls in month one and we refund twice that month’s fee. Miss it in any later month and we refund that month in full. Money back, not credit.') + '</p>' +
+    '<p class="pcte-guar">' + pctEsc(n.launchMonth ? PCT_LAUNCH_PROMISE : PCT_GUARANTEE) + '</p>' +
   '</section>';
 }
 
@@ -687,7 +716,8 @@ function pctCallsEmptyHtml(month, opts){
     '<h2 class="pcte-h">' + pctEsc(head) + '</h2>' +
     '<p class="pcte-lede">' + pctEsc(lede) + '</p>' +
     pctStepsHtml(steps) +
-    (promised ? '<p class="pcte-guar">' + pctEsc('Your plan promises ' + promised + ' booked calls a month. Miss it in month one and we refund twice that month’s fee — money back, not credit.') + '</p>' : '') +
+    (n.launchMonth ? '<p class="pcte-guar">' + pctEsc(PCT_LAUNCH_PROMISE) + '</p>'
+      : promised ? '<p class="pcte-guar">' + pctEsc('Your plan promises ' + promised + ' booked calls a month. Miss it in your first paid month and we refund twice that month’s plan price — money back, not credit.') + '</p>' : '') +
   '</section>';
 }
 

@@ -698,12 +698,13 @@ test('each plan on offer has its own colour class and its own initial; no plan a
   const classes = ['pilot', 'starter', 'growth', 'scale'].map(mtPlanClass);
   assert.deepEqual(classes, ['mt-plan-pilot', 'mt-plan-starter', 'mt-plan-growth', 'mt-plan-scale']);
   assert.equal(new Set(classes).size, 4);
-  /* the $500 Pilot is on offer again, with a colour of its own */
-  assert.equal(mtPlanWord('pilot'), 'Pilot');
+  /* the Launch Month (plan key pilot) has a colour of its own; the plans read Core, Growth, Enterprise */
+  assert.equal(mtPlanWord('pilot'), 'Launch Month');
+  assert.deepEqual(['starter', 'scale'].map(mtPlanWord), ['Core', 'Enterprise']);
   assert.equal(mtPlanKey('retired'), 'retired'); assert.equal(mtPlanWord('retired'), 'Retired plan');
   assert.deepEqual(Object.keys(MT_PLANS), ['pilot', 'starter', 'growth', 'scale'], 'the pilot and three plans');
   assert.deepEqual(MT_PLAN_CHOICES, ['pilot', 'starter', 'growth', 'scale']);
-  assert.deepEqual(['pilot', 'starter', 'growth', 'scale'].map(mtPlanTag), ['P', 'S', 'G', 'Sc'], 'the initial tells them apart without colour');
+  assert.deepEqual(['pilot', 'starter', 'growth', 'scale'].map(mtPlanTag), ['L', 'C', 'G', 'E'], 'the initial tells them apart without colour');
   for (const none of [null, undefined, '', 'enterprise', 'constructor']) assert.equal(mtPlanClass(none), 'mt-plan-none', String(none));
   assert.equal(mtPlanClass('Growth'), 'mt-plan-growth');
   assert.equal(mtPlanWord(null), 'No plan yet');
@@ -723,8 +724,8 @@ test('each plan on offer has its own colour class and its own initial; no plan a
   assert.deepEqual([by('m1').kindWord, by('m2').kindWord, by('m3').kindWord, by('p').kindWord], ['Onboarding', 'Review', 'Booked sales call', ''], 'a meeting carries its kind; a discovery call does not need one');
   mt.day = '2026-11-24'; await mtLoadCal();
   const h = host('mtCalHost');
-  assert.match(h, /class="mt-chip mt-plan-pilot is-booking"[^>]*>.*?Pilot Co.*?<span class="mt-tagp" title="Pilot">P<\/span>/);
-  assert.match(h, /class="mt-chip mt-plan-scale is-meeting"[^>]*>.*?Scale Client.*?<span class="mt-chip-k">Onboarding<\/span><span class="mt-tagp" title="Scale">Sc<\/span>/);
+  assert.match(h, /class="mt-chip mt-plan-pilot is-booking"[^>]*>.*?Pilot Co.*?<span class="mt-tagp" title="Launch Month">L<\/span>/);
+  assert.match(h, /class="mt-chip mt-plan-scale is-meeting"[^>]*>.*?Scale Client.*?<span class="mt-chip-k">Onboarding<\/span><span class="mt-tagp" title="Enterprise">E<\/span>/);
   assert.match(h, /class="mt-chip mt-plan-none is-booking"[^>]*>.*?Undecided Co/);
 
   // the colours themselves: defined once in meetings.css, light and dark, readable in both
@@ -1098,7 +1099,7 @@ test('a meeting\'s panel keeps what the meeting page offers: done, no-show, canc
   mt.view = 'week'; mt.day = '2026-11-23'; await mtLoadCal();
   await mtOpenEvent('meeting:m1');
   let h = host('modal'), t = visible(h);
-  for (const w of ['Northwind', 'Ravi Perera', 'Strategy call', 'S · Starter', 'Mon 23 Nov · 8:30 pm Sri Lanka', 'Mon 23 Nov · 9:00 am US Central — their time', 'Mon 23 Nov · 10:00 am US Eastern',
+  for (const w of ['Northwind', 'Ravi Perera', 'Strategy call', 'C · Core', 'Mon 23 Nov · 8:30 pm Sri Lanka', 'Mon 23 Nov · 9:00 am US Central — their time', 'Mon 23 Nov · 10:00 am US Eastern',
     '30 minutes', 'Join the call', 'Copy the link', '24 hours before: sent Sun 22 Nov · 8:30 pm Sri Lanka', '1 hour before: not sent yet', 'Call done', 'No-show', 'Cancel', 'Move the call'])
     assert.ok(t.includes(w), 'the panel shows: ' + w);
   assert.ok(!h.includes('<b>hi</b>') && h.includes('&lt;b&gt;hi'), 'escaped');
@@ -1277,7 +1278,7 @@ test('the colour key is not drawn until the three-dots button is pressed; outsid
     assert.equal(mtToggleLegend(), true);
     h = host('mtCalHost');
     assert.match(h, /aria-expanded="true"/);
-    assert.match(visible(h.slice(h.indexOf('id="mtKey"'), h.indexOf('class="mt-nav"'))), /P Pilot S Starter G Growth Sc Scale – No plan yet Red outline — needs an outcome Hatched band — blocked time/);
+    assert.match(visible(h.slice(h.indexOf('id="mtKey"'), h.indexOf('class="mt-nav"'))), /L Launch Month C Core G Growth E Enterprise – No plan yet Red outline — needs an outcome Hatched band — blocked time/);
     assert.ok(!/Retired/i.test(h.slice(h.indexOf('id="mtKey"'), h.indexOf('class="mt-nav"'))), 'only the plans on offer and "No plan yet" are in the key');
     for (const k of ['pilot', 'starter', 'growth', 'scale', 'none']) assert.ok(h.includes('class="mt-sw mt-plan-' + k + '"'), 'a swatch for ' + k);
     assert.equal(mtToggleLegend(), false);
@@ -1398,7 +1399,7 @@ test('a hand-added meeting is on the calendar at once, in its plan\'s colour und
   for (const id of ['mtAddTitle', 'mtAddName', 'mtAddEmail', 'mtAddDate', 'mtAddTime', 'mtAddEt', 'mtAddLen', 'mtAddPlan', 'mtAddLink', 'mtAddErr']) assert.ok(f.includes('id="' + id + '"'), 'the form has ' + id);
   assert.match(f, /id="mtAddDate" type="date" value="2026-11-24"/); assert.match(f, /id="mtAddTime" type="time" step="300" value="12:00"/, 'it opens on the next half hour, Sri Lanka time');
   assert.match(f, /<option value="15">15 minutes<\/option><option value="30" selected>30 minutes<\/option><option value="45">45 minutes<\/option><option value="60">60 minutes<\/option><option value="90">90 minutes<\/option>/);
-  assert.match(f, /<option value="">No plan<\/option><option value="pilot">Pilot<\/option><option value="starter">Starter<\/option><option value="growth">Growth<\/option><option value="scale">Scale<\/option>/);
+  assert.match(f, /<option value="">No plan<\/option><option value="pilot">Launch Month<\/option><option value="starter">Core<\/option><option value="growth">Growth<\/option><option value="scale">Enterprise<\/option>/);
   assert.match(visible(f), /Time \(SL\) US Eastern \(ET\) Tue 24 Nov · 1:30 am/);
   assert.match(f, /oninput="mtAddEtLine\(\)"/);
   // the Eastern time follows what is typed

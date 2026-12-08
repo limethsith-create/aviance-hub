@@ -572,7 +572,7 @@ test('invoice: a 3-month term names the term, the monthly price and the total bi
 });
 test('invoice: the guarantee is one line at the foot, on the invoice and the receipt, never on a cancelled one', () => {
   const g = P('PC_GUARANTEE');
-  assert.ok(/twice that month’s fee/.test(g) && /refund that month in full/.test(g) && /Money back, not credit/.test(g));
+  assert.ok(/your first paid month and we refund twice that month’s plan price/.test(g) && /refund that month in full/.test(g) && /Money back, not credit/.test(g));
   const h = P('pcInvoiceHtml')(TERM3);
   assert.equal((h.match(/class="pc-guarantee"/g) || []).length, 1);
   assert.ok(h.indexOf('pc-guarantee') > h.indexOf('pc-total') && h.indexOf('pc-guarantee') > h.indexOf('pc-pay'));

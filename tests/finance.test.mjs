@@ -137,7 +137,7 @@ test('the price list is the $500 Pilot and the three plans, at the offer\'s pric
   for (const p of r.data.filter((x) => x.plan !== 'pilot')) assert.equal(p.three_month_fee, p.monthly_fee * 0.8, p.plan + ': the 3-month term is 20% off');
 });
 
-test('the pilot is on offer: named, priced once, never treated as retired', async () => {
+test('the Launch Month (plan key pilot) is on offer: named, priced once, never treated as retired', async () => {
   reset();
   assert.equal(F('fnPlanRetired')('pilot'), false);
   assert.equal(F('fnPlanOffered')('pilot'), true);
@@ -145,9 +145,14 @@ test('the pilot is on offer: named, priced once, never treated as retired', asyn
   assert.equal(F('fnPlanOffered')('platinum'), false);
   assert.equal(F('fnPlanOnce')('Pilot'), true);
   assert.equal(F('fnPlanOnce')('starter'), false);
-  assert.deepEqual(['pilot', 'starter', 'growth', 'scale', 'platinum', null].map(F('fnPlanWord')), ['Pilot', 'Starter', 'Growth', 'Scale', '', '']);
-  assert.equal(F('fnPlanLine')({plan:'pilot', label:'The $500 Pilot', calls_promised:2, monthly_fee:500}), 'The $500 Pilot — 2 booked calls in 30 days, $500 once');
-  assert.equal(F('fnPlanLine')({plan:'growth', label:'Growth', calls_promised:10, monthly_fee:3000}), 'Growth — 10 calls a month, $3,000 a month');
+  /* the keys stay pilot/starter/growth/scale; what a person reads is the v3 offer */
+  assert.deepEqual(['pilot', 'starter', 'growth', 'scale', 'platinum', null].map(F('fnPlanWord')), ['Launch Month', 'Core', 'Growth', 'Enterprise', '', '']);
+  assert.equal(F('fnPlanLine')({plan:'pilot', label:'Launch Month', calls_promised:0, monthly_fee:1000}), 'Launch Month — 30 days to find the copy, $1,000 once (live by day 14 or twice the fee back)');
+  assert.equal(F('fnPlanLine')({plan:'growth', label:'Growth', calls_promised:20, monthly_fee:6000}), 'Growth — 20 calls a month, $6,000 a month');
+  assert.equal(F('fnPlanLine')({plan:'starter', label:'Starter', calls_promised:10, monthly_fee:3500}), 'Core — 10 calls a month, $3,500 a month',
+    'an old label still in the database never reaches the screen');
+  assert.equal(F('fnPlanLine')({plan:'scale', label:'Scale', calls_promised:40, monthly_fee:11000}), 'Enterprise — 40 calls a month, $11,000 a month');
+  assert.match(F('FN_RETIRED_SAYS'), /Launch Month, Core, Growth or Enterprise/);
   failWith = { message: 'connection refused' };
   assert.deepEqual(await F('fnPlans')(),
     { ok: false, data: null, error: "Can't reach the server right now. Check your connection and try again." });

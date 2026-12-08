@@ -87,9 +87,14 @@ function fnExposure(){
 
 /* ---- the plans on offer ------------------------------------------- */
 
-/* The $500 Pilot, then three monthly plans. What each one costs lives in plan_prices.
-   The pilot is one time: 2 booked calls within 30 days of launch, or $1,000 back. */
-const FN_PLAN_WORDS = {pilot:'Pilot', starter:'Starter', growth:'Growth', scale:'Scale'};
+/* The Launch Month, then three plans. What each one costs lives in plan_prices; the
+   names a person reads are these. The KEYS never change (the database allows only
+   pilot, starter, growth and scale): pilot is the Launch Month, starter is Core and
+   scale is Enterprise.
+   The Launch Month is one time: 30 days to find the copy that works for the client's
+   market, no call target, live by day 14 or twice the fee back. What they paid for it
+   comes off the first invoice of any plan they move to within 30 days of it ending. */
+const FN_PLAN_WORDS = {pilot:'Launch Month', starter:'Core', growth:'Growth', scale:'Enterprise'};
 /* The one plan bought once rather than by the month. */
 function fnPlanOnce(plan){ return String(plan == null ? '' : plan).toLowerCase() === 'pilot' }
 const FN_PLANS = Object.keys(FN_PLAN_WORDS);
@@ -99,16 +104,16 @@ function fnPlanOffered(plan){ return FN_PLANS.includes(String(plan == null ? '' 
    withdrawn can still carry its code. That code is never sold, priced or named:
    every write refuses it with FN_RETIRED_SAYS and every screen shows FN_RETIRED_WORD.
    clientbook.js, pipeline.js, meetings.js and onboarding.js all ask fnPlanRetired. */
-const FN_RETIRED_PLANS = [];   /* the pilot came back in December 2026 as the $500 Pilot */
+const FN_RETIRED_PLANS = [];   /* the pilot key came back in December 2026; since v3 it is the Launch Month */
 const FN_RETIRED_WORD = 'Retired plan';
-const FN_RETIRED_SAYS = 'That plan is retired. Pick Pilot, Starter, Growth or Scale.';
+const FN_RETIRED_SAYS = 'That plan is retired. Pick Launch Month, Core, Growth or Enterprise.';
 function fnPlanRetired(plan){ return FN_RETIRED_PLANS.includes(String(plan == null ? '' : plan).toLowerCase()) }
 
-/* One line for a plan picker. The pilot is priced once; the others by the month. */
+/* One line for a plan picker. The Launch Month is priced once; the others by the month. */
 function fnPlanLine(p){
-  const r = p || {}, name = String(r.label || r.plan || '').trim();
+  const r = p || {}, name = String(fnPlanWord(r.plan) || r.label || r.plan || '').trim();
   const usd = n => '$' + Number(n || 0).toLocaleString('en-US');
-  if (fnPlanOnce(r.plan)) return name + ' — ' + (Number(r.calls_promised) || 0) + ' booked calls in 30 days, ' + usd(r.monthly_fee) + ' once';
+  if (fnPlanOnce(r.plan)) return name + ' — 30 days to find the copy, ' + usd(r.monthly_fee) + ' once (live by day 14 or twice the fee back)';
   return name + ' — ' + (Number(r.calls_promised) || 0) + ' calls a month, ' + usd(r.monthly_fee) + ' a month';
 }
 
@@ -170,7 +175,8 @@ async function fnRecount(monthId){
   return fnRun(() => sb.rpc('recount_month', {p_month: monthId}), 0);
 }
 
-/* Lock the verdict. If we missed, this raises the refund — double in month one,
+/* Lock the verdict. If we missed, this raises the refund — double in the first PAID
+   month (month one, or the month after a Launch Month) on the full plan price,
    that month in full after. Safe to call twice: it will not refund twice. */
 async function fnLockMonth(monthId){
   return fnRun(() => sb.rpc('lock_month', {p_month: monthId}), null);
@@ -421,6 +427,16 @@ async function fnGrantFreeMonth(clientId, reason){
   if (!clientId) return fnErr('Pick the client first.');
   return fnRun(() => sb.rpc('grant_free_month',
     {p_client: clientId, p_reason: String(reason || '').slice(0,200) || null}), null);
+}
+
+/* A Launch Month that was not live by day 14 (the kickoff call + 14 days): twice what
+   they paid goes back to them. The database works out day 14, checks they really were
+   late, raises the refund once and refuses a second press in words.
+   -> {client_id, refund_id, amount, deadline} */
+async function fnLaunchLateRefund(clientId, note){
+  if (!clientId) return fnErr('Pick the client first.');
+  return fnRun(() => sb.rpc('launch_late_refund',
+    {p_client: clientId, p_note: String(note || '').slice(0,200) || null}), null);
 }
 
 /* What to tell the person who clicked Paid. */
