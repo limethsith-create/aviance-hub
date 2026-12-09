@@ -87,10 +87,15 @@ const MT_PLANS = {
   pilot:   {word:'Launch Month', tag:'L'},
   starter: {word:'Core',         tag:'C'},
   growth:  {word:'Growth',       tag:'G'},
-  scale:   {word:'Enterprise',   tag:'E'}
+  scale:   {word:'Enterprise',   tag:'E'},
+  /* Not a plan anyone pays for: the website's "first booked sales call is free"
+     offer (book.html?offer=free saves plan 'free'). It gets its own colour so a
+     free call stands out on the calendar at a glance. */
+  free:    {word:'Free booked call', tag:'F'}
 };
-/* The plans a meeting added by hand may be tagged with. */
-const MT_PLAN_CHOICES = Object.keys(MT_PLANS);
+/* The plans a meeting added by hand may be tagged with. The free-call offer is
+   only ever set by the website, never picked by hand. */
+const MT_PLAN_CHOICES = Object.keys(MT_PLANS).filter(k => k !== 'free');
 /* An old call whose plan is no longer on offer (fnPlanRetired, finance.js): it reads
    "Retired plan" in the neutral colour, and can never be picked for a new meeting. */
 const MT_RETIRED = {key:'retired', word:FN_RETIRED_WORD, tag:'R'};
@@ -757,7 +762,7 @@ async function mtMeetings(fromIso, toIso, opts){
 }
 /* ---- one shape for every call ---- */
 function mtText(v){ return v==null ? '' : String(v).trim() }
-/* 'pilot' | 'starter' | 'growth' | 'scale' (Launch Month, Core, Growth, Enterprise), 'retired' for a plan code no longer on offer, '' for none. */
+/* 'pilot' | 'starter' | 'growth' | 'scale' (Launch Month, Core, Growth, Enterprise), 'free' (the free booked call offer), 'retired' for a plan code no longer on offer, '' for none. */
 function mtPlanKey(p){
   const k = String(p==null?'':p).toLowerCase();
   if(k === MT_RETIRED.key || fnPlanRetired(k)) return MT_RETIRED.key;
@@ -796,7 +801,8 @@ function mtEventOfBooking(b, st, now){
     key:'booking:'+b.id, source:'booking', id:b.id, minutes:mtMinutesOf(b,s),
     title:String(b.company||b.name||'Someone'), who:String(b.name||''), company:String(b.company||''),
     plan:mtPlanKey(b.plan), status:String(b.status||''), statusWord:words[1], pill:words[0],
-    kind:'discovery', kindWord:'', meetLink:b.meet_link||'',
+    /* a free-call booking says so on its chip, not just by its colour */
+    kind:'discovery', kindWord: mtPlanKey(b.plan)==='free' ? 'Free call' : '', meetLink:b.meet_link||'',
     open: typeof plIsOpen==='function' ? plIsOpen(b) : true,
     needsOutcome: typeof plNeedsOutcome==='function' ? plNeedsOutcome(b, now||mtNow()) : false,
     hasBrief: b.has_brief===true, row:b
@@ -1275,6 +1281,7 @@ function mtRenderLegend(){
   const sw = (cls, tag, word) => '<li><span class="mt-sw '+cls+'">'+esc(tag)+'</span>'+esc(word)+'</li>';
   return '<div class="mt-key" id="mtKey" role="group" aria-label="What the colours mean"><ul class="mt-legend">'
        + MT_PLAN_CHOICES.map(k=>sw('mt-plan-'+k, MT_PLANS[k].tag, MT_PLANS[k].word)).join('')
+       + sw('mt-plan-free', MT_PLANS.free.tag, MT_PLANS.free.word+' (website offer)')
        + sw('mt-plan-none', MT_NO_PLAN.tag, MT_NO_PLAN.word)
        + '<li><span class="mt-sw mt-sw-need"></span>Red outline — needs an outcome</li>'
        + '<li><span class="mt-sw mt-hatch"></span>Hatched band — blocked time</li></ul>'

@@ -247,6 +247,7 @@ one, change it here and in `tests/vocabulary.test.mjs` in the same commit.**
 - **qualified_calls.rsvp** — `accepted, declined, tentative, no_reply` (Google's `needsAction` and Microsoft's `notResponded` are both folded into `no_reply` by `call_rsvp_set`)
 - **calendar_connections.provider** — `google, microsoft, calendly` · **.status** — `connected, needs_reconnect, error, revoked`
 - **plans** (plan_prices.plan, clients.plan, meetings.plan, discovery_bookings.plan, close_won `p_plan`) — `pilot, starter, growth, scale`
+  - `discovery_bookings.plan` also allows `free`: the website's free booked call offer (book.html?offer=free). Not a paid plan; the Calendar colours it teal (`mt-plan-free`, tag F). See migrations/20261217_free_booked_call.sql.
   (read as Launch Month, Core, Growth, Enterprise: finance.js `FN_PLAN_WORDS` is the one place a key becomes a word.
   Never rename a key: the CHECK constraints allow only these four. `fnPlanRetired` is still the guard for any
   code that is withdrawn later; today the list is empty.)
