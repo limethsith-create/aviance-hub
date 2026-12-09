@@ -702,8 +702,12 @@ test('each plan on offer has its own colour class and its own initial; no plan a
   assert.equal(mtPlanWord('pilot'), 'Launch Month');
   assert.deepEqual(['starter', 'scale'].map(mtPlanWord), ['Core', 'Enterprise']);
   assert.equal(mtPlanKey('retired'), 'retired'); assert.equal(mtPlanWord('retired'), 'Retired plan');
-  assert.deepEqual(Object.keys(MT_PLANS), ['pilot', 'starter', 'growth', 'scale'], 'the pilot and three plans');
-  assert.deepEqual(MT_PLAN_CHOICES, ['pilot', 'starter', 'growth', 'scale']);
+  assert.deepEqual(Object.keys(MT_PLANS), ['pilot', 'starter', 'growth', 'scale', 'free'], 'the pilot, three plans and the free-call offer');
+  assert.deepEqual(MT_PLAN_CHOICES, ['pilot', 'starter', 'growth', 'scale'], 'the free call is set by the website, never picked by hand');
+  /* the website's free booked call has its own colour and initial */
+  { const fe = mtEventOfBooking(bk({ id: 'f', company: 'Free Co', name: 'Fay', plan: 'free', call_at: '2026-11-25T15:00:00.000Z' }), mtSettingsNow(), new Date('2026-11-24T06:00:00.000Z'));
+    assert.equal(fe.planClass, 'mt-plan-free'); assert.equal(fe.kindWord, 'Free call', 'the chip says it is the free call'); assert.equal(fe.who, 'Fay'); }
+  assert.equal(mtPlanClass('free'), 'mt-plan-free'); assert.equal(mtPlanTag('free'), 'F'); assert.equal(mtPlanWord('free'), 'Free booked call');
   assert.deepEqual(['pilot', 'starter', 'growth', 'scale'].map(mtPlanTag), ['L', 'C', 'G', 'E'], 'the initial tells them apart without colour');
   for (const none of [null, undefined, '', 'enterprise', 'constructor']) assert.equal(mtPlanClass(none), 'mt-plan-none', String(none));
   assert.equal(mtPlanClass('Growth'), 'mt-plan-growth');
@@ -738,12 +742,12 @@ test('each plan on offer has its own colour class and its own initial; no plan a
   const ratio = (x, y) => { const [hi, lo] = [lum(x), lum(y)].sort((p, q) => q - p); return (hi + 0.05) / (lo + 0.05); };
   for (const [name, block] of [['light', light], ['dark', dark]]) {
     const v = {}; for (const m of block.matchAll(/--mt-([a-z]+)-(bg|bar|ink):(#[0-9A-Fa-f]{6})/g)) v[m[1] + '-' + m[2]] = m[3];
-    assert.equal(Object.keys(v).length, 15, name + ': the pilot, three plans and no plan, three colours each');
-    const bgs = ['pilot', 'starter', 'growth', 'scale', 'none'].map((p2) => v[p2 + '-bg'].toUpperCase());
-    assert.equal(new Set(bgs).size, 5, name + ': five different tints');
-    const bars = ['pilot', 'starter', 'growth', 'scale', 'none'].map((p2) => v[p2 + '-bar'].toUpperCase());
-    assert.equal(new Set(bars).size, 5, name + ': five different bars');
-    for (const p2 of ['pilot', 'starter', 'growth', 'scale', 'none']) {
+    assert.equal(Object.keys(v).length, 18, name + ': the pilot, three plans, the free call and no plan, three colours each');
+    const bgs = ['pilot', 'starter', 'growth', 'scale', 'free', 'none'].map((p2) => v[p2 + '-bg'].toUpperCase());
+    assert.equal(new Set(bgs).size, 6, name + ': six different tints');
+    const bars = ['pilot', 'starter', 'growth', 'scale', 'free', 'none'].map((p2) => v[p2 + '-bar'].toUpperCase());
+    assert.equal(new Set(bars).size, 6, name + ': six different bars');
+    for (const p2 of ['pilot', 'starter', 'growth', 'scale', 'free', 'none']) {
       assert.ok(ratio(v[p2 + '-ink'], v[p2 + '-bg']) >= 4.5, `${name} ${p2}: text on tint is ${ratio(v[p2 + '-ink'], v[p2 + '-bg']).toFixed(2)}:1`);
       assert.ok(ratio(v[p2 + '-bar'], v[p2 + '-bg']) >= 2.5, `${name} ${p2}: the bar stands out from the tint (${ratio(v[p2 + '-bar'], v[p2 + '-bg']).toFixed(2)}:1)`);
     }
@@ -1278,9 +1282,9 @@ test('the colour key is not drawn until the three-dots button is pressed; outsid
     assert.equal(mtToggleLegend(), true);
     h = host('mtCalHost');
     assert.match(h, /aria-expanded="true"/);
-    assert.match(visible(h.slice(h.indexOf('id="mtKey"'), h.indexOf('class="mt-nav"'))), /L Launch Month C Core G Growth E Enterprise – No plan yet Red outline — needs an outcome Hatched band — blocked time/);
+    assert.match(visible(h.slice(h.indexOf('id="mtKey"'), h.indexOf('class="mt-nav"'))), /L Launch Month C Core G Growth E Enterprise F Free booked call \(website offer\) – No plan yet Red outline — needs an outcome Hatched band — blocked time/);
     assert.ok(!/Retired/i.test(h.slice(h.indexOf('id="mtKey"'), h.indexOf('class="mt-nav"'))), 'only the plans on offer and "No plan yet" are in the key');
-    for (const k of ['pilot', 'starter', 'growth', 'scale', 'none']) assert.ok(h.includes('class="mt-sw mt-plan-' + k + '"'), 'a swatch for ' + k);
+    for (const k of ['pilot', 'starter', 'growth', 'scale', 'free', 'none']) assert.ok(h.includes('class="mt-sw mt-plan-' + k + '"'), 'a swatch for ' + k);
     assert.equal(mtToggleLegend(), false);
     assert.ok(!host('mtCalHost').includes('mt-legend'));
     // a click inside it leaves it open; a click anywhere else, or Escape, closes it
