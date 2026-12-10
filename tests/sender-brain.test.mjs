@@ -1003,3 +1003,28 @@ test('supabase/functions/sender-tick/brain.ts is sender-brain.js plus one export
   assert.equal(mod.snbLocalDay(utc(2027, 2, 14, 5, 0), NY), '2027-03-14');
   fs.rmSync(path.dirname(tmp), { recursive: true, force: true });
 });
+
+test('snbHealth: warm-up mail landing in Spam twice in three days rests the inbox', () => {
+  assert.equal(plain(B.snbHealth(inbox({ daily_cap: 8 }), { spamRecent: 1 }, SETTINGS)).action, 'ok');
+  const h = plain(B.snbHealth(inbox({ daily_cap: 8, age_class: 'dormant' }), { spamRecent: 2 }, SETTINGS));
+  assert.equal(h.action, 'rest');
+  assert.equal(h.cap, 4);
+  assert.match(h.reason, /Spam/);
+});
+
+test('snbNextCap: no increase the day after warm-up mail landed in Spam', () => {
+  const y = { coldPlanned: 5, coldSent: 5 };
+  assert.equal(plain(B.snbNextCap(inbox({ state: 'active', daily_cap: 5 }), SETTINGS, y, '2027-01-12')).raised, true);
+  assert.equal(plain(B.snbNextCap(inbox({ state: 'active', daily_cap: 5 }), SETTINGS, { ...y, spamHits: 1 }, '2027-01-12')).raised, false);
+});
+
+test('snbJudgeAge: decides from what the mailbox shows, not from what the owner picked', () => {
+  const j = (f) => plain(B.snbJudgeAge(f, '2026-12-10'));
+  assert.equal(j({ sentEver: 0, firstMailOn: '2026-02-01', lastSentOn: '' }).age_class, 'new');
+  assert.equal(j({ sentEver: 0, firstMailOn: '2023-03-30', lastSentOn: '' }).age_class, 'dormant');
+  assert.equal(j({ sentEver: 176, firstMailOn: '2026-04-01', lastSentOn: '2026-06-09' }).age_class, 'dormant');
+  assert.equal(j({ sentEver: 957, firstMailOn: '2026-03-01', lastSentOn: '2026-12-08' }).age_class, 'dormant');
+  assert.equal(j({ sentEver: 957, firstMailOn: '2022-03-01', lastSentOn: '2026-12-08' }).age_class, 'aged');
+  assert.equal(B.snbJudgeAge({}, '2026-12-10'), null);
+  assert.equal(B.snbJudgeAge({ sentEver: 'x' }, '2026-12-10'), null);
+});

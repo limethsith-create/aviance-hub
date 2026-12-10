@@ -212,6 +212,9 @@ function snbNextCap(inbox, settings, yesterday, today){
   /* SAFER: one hard bounce in a day is already above the 2-3% that gets inboxes
      banned, so the cap does not grow the day after one. */
   if (snbInt(y.hardBounces, 0) > 0) return same('An email bounced yesterday, so no increase.');
+  /* its own warm-up mail landing in another of our inboxes' Spam is the clearest
+     sign Google does not trust this sender right now */
+  if (snbInt(y.spamHits, 0) > 0) return same('Its warm-up mail landed in Spam, so no increase.');
   if (sent < planned * 0.8) return same('Sent ' + sent + ' of ' + planned + ' yesterday (under 80%), so no increase.');
   if (cap >= ceiling) return same('Already at the ceiling of ' + ceiling + ' a day.');
 
@@ -254,11 +257,47 @@ function snbHealth(inbox, recent, settings){
     return { action: 'rest', cap: halved, restDays: rest * 2,
       reason: 'Too many bounces (' + bounced + ' of the last ' + sent + '). Resting it for ' + snbDays(rest * 2) + ' and halving what it sends.' };
   }
+  /* spamRecent = how many of this inbox's warm-up notes were found in the Spam
+     folder of our other inboxes in the last three days. One can be chance; two
+     is Google saying it. */
+  if (snbInt(r.spamRecent, 0) >= 2){
+    return { action: 'rest', cap: halved, restDays: rest * 2,
+      reason: 'Its mail is landing in Spam (' + snbInt(r.spamRecent, 0) + ' warm-up notes in three days). Resting it for ' + snbDays(rest * 2) + ' and halving what it sends.' };
+  }
   if (snbInt(r.consecutiveErrors, 0) >= 3){
     return { action: 'rest', cap: cap, restDays: rest,
       reason: 'Three sends in a row failed. Resting it for ' + snbDays(rest) + '.' };
   }
   return { action: 'ok', cap: cap, restDays: 0, reason: '' };
+}
+
+/* ===================== 4b. AGE (what an inbox really is) ===================== */
+
+/* The owner's guess at "how old is this account" is often wrong, so the engine
+   looks in the mailbox once and this decides. facts = {sentEver, firstMailOn,
+   lastSentOn} (dates as YYYY-MM-DD, '' when unknown). Returns null when the
+   mailbox could not be read, else {age_class, reason}.
+     aged    : a year old or more, 200+ sent, and sent something in the last 45 days
+     new     : has hardly ever sent mail (under 20) and is under a year old
+     dormant : everything in between (old but quiet, or busy but young)        */
+function snbJudgeAge(facts, today){
+  var f = facts || {};
+  var sent = Number(f.sentEver);
+  if (!isFinite(sent) || sent < 0) return null;
+  sent = Math.floor(sent);
+  var age = snbDayDiff(f.firstMailOn, today);       /* days since the oldest mail */
+  var gap = snbDayDiff(f.lastSentOn, today);        /* days since it last sent */
+  var old = isFinite(age) && age >= 365;
+  var said = 'It has sent ' + sent + (sent === 1 ? ' email' : ' emails') + ' in its life';
+  if (sent < 20){
+    return old ? { age_class: 'dormant', reason: said + ', but the account is over a year old.' }
+               : { age_class: 'new', reason: said + ', so it is treated as new.' };
+  }
+  if (!isFinite(gap) || gap > 45){
+    return { age_class: 'dormant', reason: said + (isFinite(gap) ? ', none in the last ' + snbDays(gap) + '.' : ', none lately.') };
+  }
+  if (old && sent >= 200) return { age_class: 'aged', reason: said + ' and is in regular use.' };
+  return { age_class: 'dormant', reason: said + ' and is in use, but ' + (old ? 'has little history.' : 'is under a year old.') };
 }
 
 /* ===================== 5. ROTATION (who works, who rests) ===================== */
@@ -745,6 +784,13 @@ function snbSelfTest(){
     out.push(JSON.stringify(snbHealth({ daily_cap: i, age_class: ['aged', 'dormant', 'new'][i % 3] },
       { sent40: 10 + i, bounced40: i % 4, limitHit: i % 7 === 0, authFailed: i % 11 === 0, consecutiveErrors: i % 5 }, s)));
   }
+  for (i = 0; i < 6; i++){
+    out.push(JSON.stringify(snbHealth({ daily_cap: 8, age_class: 'dormant' }, { sent40: 20, bounced40: 0, spamRecent: i }, s)));
+    out.push(JSON.stringify(snbNextCap({ state: 'active', daily_cap: 5 }, s, { coldPlanned: 5, coldSent: 5, spamHits: i % 2 }, '2027-01-12')));
+    out.push(JSON.stringify(snbJudgeAge({ sentEver: [0, 13, 176, 957, 957, 40][i], firstMailOn: ['2026-11-01', '2023-03-30', '2026-04-01', '2026-03-01', '2024-01-01', ''][i],
+      lastSentOn: ['', '', '2026-06-09', '2027-01-08', '2027-01-08', '2027-01-10'][i] }, '2027-01-12')));
+  }
+  out.push(String(snbJudgeAge({}, '2027-01-12')));
   var boxes = [];
   for (i = 0; i < 7; i++) boxes.push({ id: 'b' + i, email: 'b' + i + '@x.co', state: ['active', 'active', 'ready', 'warming', 'resting', 'paused', 'needs_attention'][i],
     age_class: ['aged', 'dormant', 'new'][i % 3], active_days: i === 0 ? 6 : 2, warm_days_done: 14, rest_until: i === 4 ? '2027-01-10' : null,

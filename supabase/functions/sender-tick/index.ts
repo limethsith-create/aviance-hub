@@ -24,7 +24,7 @@ import nodemailer from "npm:nodemailer@6.9.16";
 import { ImapFlow } from "npm:imapflow@1.0.171";
 import {
   snbLocalDay, snbAddDays, snbNextCap, snbHealth, snbRotate, snbPlanDay, snbRender, snbFooter,
-  snbClassifyReply, snbSmtpVerdict, snbWarmText, snbWarmReply, snbName, snbSelfTest
+  snbClassifyReply, snbSmtpVerdict, snbWarmText, snbWarmReply, snbName, snbSelfTest, snbJudgeAge, snbClassStart
 } from "./brain.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
@@ -76,14 +76,20 @@ async function dailyReview(inboxes: Row[], settings: Row, today: string) {
   const since = new Date(Date.now() - 36 * 3600_000).toISOString();
   const { data: bounced } = await sb.from("sender_leads").select("inbox_id").eq("status", "bounced").gte("bounced_at", since);
 
+  // warm-up notes from each inbox that our other inboxes found in their Spam folder, last 3 days
+  const since3 = new Date(Date.now() - 72 * 3600_000).toISOString();
+  const { data: spam } = await sb.from("sender_events").select("inbox_id,at").eq("kind", "warm_spam").gte("at", since3);
+
   for (const b of inboxes) {
     if (b.state === "paused" || b.state === "needs_attention") continue;
     const mine = (slots ?? []).filter((s) => s.inbox_id === b.id);
+    const spamMine = (spam ?? []).filter((e) => e.inbox_id === b.id);
     const y = {
       coldPlanned: mine.length,
       coldSent: mine.filter((s) => s.status === "sent").length,
       hardBounces: (bounced ?? []).filter((l) => l.inbox_id === b.id).length,
       limitHit: false,   // a limit is acted on the moment it happens (see sendFailed)
+      spamHits: spamMine.filter((e) => Date.parse(e.at) >= Date.parse(since)).length,
     };
     const patch: Row = {};
 
@@ -93,9 +99,14 @@ async function dailyReview(inboxes: Row[], settings: Row, today: string) {
     const health = snbHealth(b, {
       sent40: (last ?? []).length, bounced40: (last ?? []).filter((l) => l.status === "bounced").length,
       limitHit: false, authFailed: false, consecutiveErrors: b.consecutive_errors,
+      spamRecent: spamMine.length,
     }, settings);
 
-    if (health.action === "rest" && b.state !== "resting") {
+    if (health.action === "rest" && b.state === "warming") {
+      // a warming inbox does not "rest" (that would end its warm-up early): it warms for longer
+      patch.warm_days_done = Math.max(0, (b.warm_days_done ?? 0) - 3);
+      await note("rested", snbName(b) + ": its warm-up mail is landing in Spam, so it warms up for three more days.", b.id);
+    } else if (health.action === "rest" && b.state !== "resting") {
       patch.state = "resting"; patch.state_since = new Date().toISOString();
       patch.rest_until = snbAddDays(today, health.restDays); patch.daily_cap = health.cap;
       patch.active_days = 0; patch.consecutive_errors = 0;
@@ -240,7 +251,54 @@ const headerOf = (raw: string, name: string) => {
   return m ? m[1].trim() : "";
 };
 
-async function readOne(b: Row, ctx: { inboxes: Row[]; dry: boolean }, out: Row) {
+const ymd = (d: unknown) => { const t = new Date(d as any); return isNaN(t.getTime()) ? "" : t.toISOString().slice(0, 10); };
+
+/** Count what the mailbox has sent and how far back it goes, then let the brain say what it is. */
+async function judgeAge(client: any, b: Row, ctx: { settings: Row; today: string }, patch: Row) {
+  const boxes: any[] = await client.list();
+  const sentBox = boxes.find((x) => x.specialUse === "\\Sent")?.path;
+  const allBox = boxes.find((x) => x.specialUse === "\\All")?.path;
+  if (!sentBox) return;
+  const facts: Row = { sentEver: NaN, firstMailOn: "", lastSentOn: "" };
+  let lock = await client.getMailboxLock(sentBox);
+  try {
+    facts.sentEver = Number(client.mailbox?.exists ?? NaN);
+    if (facts.sentEver > 0) {
+      const m = await client.fetchOne("*", { internalDate: true });
+      facts.lastSentOn = ymd(m?.internalDate);
+    }
+  } finally { lock.release(); }
+  if (allBox) {
+    lock = await client.getMailboxLock(allBox);
+    try {
+      if (Number(client.mailbox?.exists ?? 0) > 0) {
+        const m = await client.fetchOne("1", { internalDate: true });
+        facts.firstMailOn = ymd(m?.internalDate);
+      }
+    } finally { lock.release(); }
+  }
+  const j = snbJudgeAge(facts, ctx.today);
+  if (!j) return;
+  if (isFinite(facts.sentEver)) patch.sent_ever = facts.sentEver;
+  if (facts.firstMailOn) patch.first_mail_on = facts.firstMailOn;
+  if (facts.lastSentOn) patch.last_sent_on = facts.lastSentOn;
+  // Only an inbox that has not sent anything through the Sender yet is re-classed.
+  if (j.age_class !== b.age_class && !(b.sent_total > 0)) {
+    patch.age_class = j.age_class;
+    patch.daily_cap = snbClassStart(j.age_class, ctx.settings);
+    if (j.age_class !== "aged" && ["active", "ready"].includes(b.state)) {
+      patch.state = "warming"; patch.state_since = new Date().toISOString(); patch.warm_days_done = 0; patch.active_days = 0;
+      await sb.from("sender_slots").update({ status: "skipped", error: "Inbox moved to warm-up.", done_at: new Date().toISOString() })
+        .eq("inbox_id", b.id).eq("status", "due").eq("kind", "cold");
+    }
+    await note("age_checked", snbName(b) + ": " + j.reason + " Now treated as " +
+      (j.age_class === "aged" ? "used for years" : j.age_class === "dormant" ? "old but quiet" : "new") + ".", b.id);
+  } else {
+    await note("age_checked", snbName(b) + ": " + j.reason, b.id);
+  }
+}
+
+async function readOne(b: Row, ctx: { inboxes: Row[]; dry: boolean; settings: Row; today: string }, out: Row) {
   let pass = "";
   const patch: Row = { last_checked_at: new Date().toISOString() };
   let client: any = null;
@@ -253,12 +311,31 @@ async function readOne(b: Row, ctx: { inboxes: Row[]; dry: boolean }, out: Row) 
     await withTimeout(client.connect(), IMAP_TIMEOUT_MS, "Gmail (reading)");
     const mine = new Set(ctx.inboxes.map((x) => x.email));
 
+    // Once per inbox: look at what the mailbox really is, and correct the owner's guess.
+    if (!b.age_checked_at) {
+      patch.age_checked_at = new Date().toISOString();
+      try { await judgeAge(client, b, ctx, patch); } catch (_) { /* could not look: the owner's choice stands */ }
+    }
+
     // Warm mail that landed in Spam goes back to the inbox: the strongest "this sender is fine" signal.
     try {
       const lock = await client.getMailboxLock("[Gmail]/Spam");
       try {
-        const uids: number[] = (await client.search({ header: { "x-aviance-warm": "1" } }, { uid: true })) || [];
-        if (uids.length) { await client.messageMove(uids.slice(0, 20), "INBOX", { uid: true }); out.rescued += Math.min(uids.length, 20); }
+        const uids: number[] = ((await client.search({ header: { "x-aviance-warm": "1" } }, { uid: true })) || []).slice(0, 20);
+        if (uids.length) {
+          // whose mail was it? Landing in Spam here counts against the inbox that sent it.
+          const senders: string[] = [];
+          for await (const m of client.fetch(uids, { uid: true, envelope: true }, { uid: true })) {
+            senders.push(String(m.envelope?.from?.[0]?.address ?? "").toLowerCase());
+          }
+          await client.messageMove(uids, "INBOX", { uid: true }); out.rescued += uids.length;
+          for (const from of senders) {
+            const who = ctx.inboxes.find((x) => x.email === from && x.id !== b.id);
+            if (!who) continue;
+            await note("warm_spam", snbName(who) + ": a warm-up note landed in Spam at " + snbName(b) + " and was moved back.", who.id);
+            out.spam_hits = (out.spam_hits ?? 0) + 1;
+          }
+        }
       } finally { lock.release(); }
     } catch (_) { /* no Spam folder under that name: nothing to rescue */ }
 
@@ -378,7 +455,7 @@ Deno.serve(async (req) => {
       .sort((a, b) => String(a.last_checked_at ?? "").localeCompare(String(b.last_checked_at ?? ""))).slice(0, READ_PER_TICK);
     for (const b of toRead) {
       if (left() < IMAP_TIMEOUT_MS + 8_000) break;
-      await readOne(b, { inboxes, dry }, out);
+      await readOne(b, { inboxes, dry, settings, today }, out);
     }
     return json(out);
   } catch (e) {
