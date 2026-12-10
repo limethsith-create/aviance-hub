@@ -15,7 +15,6 @@
 <link rel="stylesheet" href="portal.css">
 <link rel="stylesheet" href="journey.css">
 <link rel="stylesheet" href="drafts.css">
-<link rel="stylesheet" href="employees.css">
 <link rel="stylesheet" href="documents.css">
 <link rel="stylesheet" href="team.css">
 <link rel="stylesheet" href="onboarding.css">
@@ -384,7 +383,6 @@ body.dark [style*="background:#0000000f"]{background:rgba(255,255,255,.12)!impor
      digest.js      Today, Friday update, month end     meetings.js    every call, and how it went
      drafts.js      replies the bot wrote, to approve   pipeline.js    website bookings and the funnel
      clientbook.js  clients, and what needs you         channels.js    talking with the team and clients
-     employees.js   staff, and the chat with each
      journey.js     onboarding, payment to launch       onboarding.js  the onboarding checklist, invoices
      documents.js   what a client receives              finance.js     the money
      portal.js      client requests, their people       wrapup.js      a client leaving
@@ -526,7 +524,6 @@ const views={
   onboarding:{fn:()=>V('viewOnboarding'),title:'Onboarding checklist',sub:'What is blocking each new client',back:()=>render('clients')},
   onboardingClient:{fn:()=>V('viewOnboardingClient',currentClientId),title:'Onboarding checklist',sub:'',back:()=>render('onboarding')},
   channels:{fn:()=>V('viewChannels'),title:'Channels',sub:'Talk with your team and your clients',wide:true},
-  employees:{fn:()=>V('viewEmployees'),title:'Employees',sub:'Your staff, how they get in, and your chat with each one',wide:true,owner:true},
   journey:{fn:()=>V('viewJourneyBoard'),title:'Onboarding',sub:'Every new client, from payment to launch',wide:true},
   billing:{fn:()=>V('viewBilling'),title:'Invoices',sub:'To raise, to send, to chase',back:()=>render('money')},
   money:{fn:()=>V('viewMoney'),title:'Money',sub:'Who owes us, what we owe them, and whether it adds up'},
@@ -585,7 +582,7 @@ function hubIsClient(){return !!(authUser&&authUser.role==='client');}
 /* Screens that have to re-read when they are opened, rather than showing what
    they held last time. wuOnRender was written for this list and was never in
    it, so Ending and Data deletion showed stale numbers until a reload. */
-const RENDER_HOOKS=['mtOnRender','channelsOnRender','empOnRender','wuOnRender','lvOnRender','ntOnRender'];
+const RENDER_HOOKS=['mtOnRender','channelsOnRender','wuOnRender','lvOnRender','ntOnRender'];
 function render(v){
   if(!views[v]||!authUser)return;
   if(!hubAllowed(v))v=hubProspectSeat()?'prospects':'home';
@@ -649,7 +646,7 @@ if(typeof window.addEventListener==='function')window.addEventListener('popstate
 function goBack(){const v=views[currentView];if(v&&v.back)v.back();else render('home');}
 
 /* ---- Deep links: #clients (and the old #trials, #paying), #calendar, #calendar/{meetingId}, #inquiry/{bookingId},
-   #channels, #channels/{id}, #drafts, #employees, #documents, #onboarding, #settings.
+   #channels, #channels/{id}, #drafts, #documents, #onboarding, #settings.
    Honoured on load and on hashchange; when signed out, kept until sign-in. A link to a screen that is gone opens Today. ---- */
 function parseDeepLink(h){
   h=String(h||'');const at=h.indexOf('#');if(at<0)return null;h=h.slice(at+1).replace(/^\/+/,'').replace(/\/+$/,'');
@@ -657,7 +654,7 @@ function parseDeepLink(h){
   if(h==='onboarding'||h==='journey')return {view:'journey'};
   if(h==='alerts'||h==='settings'||/^settings\//.test(h))return {view:'settings'};
   if(h==='inquiries')return {view:'calendar'};
-  if(['calendar','channels','drafts','employees','documents','prospects','live','money'].includes(h))return {view:h};
+  if(['calendar','channels','drafts','documents','prospects','live','money'].includes(h))return {view:h};
   const m=h.match(/^(inquiry|calendar|channels|prospect|people)\/([^/?#&=]+)$/);if(!m)return null;
   let id='';try{id=decodeURIComponent(m[2]);}catch(e){return null;}
   return /^[A-Za-z0-9_.:-]{1,120}$/.test(id)?{view:m[1],id}:null;
@@ -692,7 +689,7 @@ function lvNavToneSafe(){try{return typeof lvNavTone==='function'?lvNavTone():'a
 function navItems(){
   const n=k=>{try{return typeof window[k]==='function'?(window[k]()||''):''}catch(e){return ''}};
   const say=(c,one,many)=>c?c+' '+(String(c)==='1'?one:many):'';
-  const needs=n('dgNavCount'),cal=n('mtNavCount'),dr=n('drCount'),ch=n('chvNavCount'),emp=n('empCount'),late=n('jyLateCount'),money=n('moNavCount');
+  const needs=n('dgNavCount'),cal=n('mtNavCount'),dr=n('drCount'),ch=n('chvNavCount'),late=n('jyLateCount'),money=n('moNavCount');
   return [
     {view:'home',icon:I.activity,label:'Today',badge:needs,tone:'red',badgeTitle:say(needs,'thing needs you','things need you'),also:['friday','requests','work','team']},
     {view:'calendar',icon:I.calendar,label:'Calendar',badge:cal,tone:'amber',badgeTitle:say(cal,'call needs an outcome','calls need an outcome'),also:['meeting','noShows','funnel']},
@@ -701,7 +698,6 @@ function navItems(){
     {view:'channels',icon:I.chat,label:'Channels',badge:ch,tone:'red',badgeTitle:ch?ch+' unread':''},
     {view:'prospects',icon:I.inquiry,label:'Prospects',badge:'',also:['prospect']},
     {view:'live',icon:I.pulse,label:'Live',badge:n('lvNavCount'),tone:lvNavToneSafe(),badgeTitle:'people on aviance.online right now'},
-    {view:'employees',icon:I.people,label:'Employees',badge:emp,tone:'red',badgeTitle:say(emp,'unread message from your staff','unread messages from your staff')},
     {view:'journey',icon:I.steps,label:'Onboarding',badge:late,tone:'amber',badgeTitle:say(late,'step is running late','steps are running late')},
     {view:'money',icon:I.money,label:'Money',badge:money,tone:'red',badgeTitle:say(money,'payment or refund needs you','payments and refunds need you'),also:['billing','monthEnd','ending','dataDeletion']},
     {view:'documents',icon:I.doc,label:'Documents',badge:''},
@@ -847,7 +843,7 @@ function showLogin(){
   try{if(typeof channelsStopTimer==='function')channelsStopTimer();}catch(e){}
 }
 /* Every screen that keeps rows in memory forgets them on sign-out, so the next person on this device starts clean. */
-const FORGET_HOOKS=['mtForget','channelsForget','draftsForget','documentsForget','employeesForget','cbForget','jyForget','plForget','tmForget','prForget'];
+const FORGET_HOOKS=['mtForget','channelsForget','draftsForget','documentsForget','cbForget','jyForget','plForget','tmForget','prForget'];
 async function logout(){
   try{await sb.auth.signOut();}catch(e){}
   authUser=null;
@@ -924,7 +920,7 @@ function cmdkActions(){return [
 ];}
 /* [view, what it is called, other words people type]. The sidebar's places first, then the pages inside them. */
 const CMDK_SCREENS=[['home','Today','dashboard home'],['calendar','Calendar','calls bookings meetings'],['drafts','Replies','drafts bot approve inbox'],['clients','Clients','book list'],['prospects','Prospects','leads prospect window emails replies sequence'],
-  ['channels','Channels','messages chat'],['employees','Employees','staff people chat'],['journey','Onboarding','new clients steps launch'],
+  ['channels','Channels','messages chat'],['journey','Onboarding','new clients steps launch'],
   ['billing','Invoices','billing money paid'],['documents','Documents','agreement welcome invoice'],['settings','Settings','preferences'],
   ['needsYou','Needs you','behind attention'],['funnel','Funnel','enquiries wins'],['noShows','No-shows','missed calls'],['requests','Requests','client asks questions'],
   ['friday','Friday update','weekly note'],['monthEnd','Month end','close months'],['ending','Ending','wrap up leaving cancel'],['dataDeletion','Data deletion','remove erase privacy'],
@@ -1037,7 +1033,6 @@ boot();
 <script src="portal.js"></script>
 <script src="journey.js"></script>
 <script src="drafts.js"></script>
-<script src="employees.js"></script>
 <script src="documents.js"></script>
 <script src="team.js"></script>
 <script src="onboarding.js"></script>

@@ -139,7 +139,7 @@ test('index.html loads no file twice, none for a removed screen, and npm run che
 test('the sidebar: twelve plain places for the owner, each with its own icon, most used first', () => {
   const { run } = shell('admin');
   const items = plain(run('navItems()'));
-  assert.deepEqual(items.map((i) => i.label), ['Today', 'Calendar', 'Replies', 'Clients', 'Channels', 'Prospects', 'Live', 'Employees', 'Onboarding', 'Money', 'Documents', 'Settings']);
+  assert.deepEqual(items.map((i) => i.label), ['Today', 'Calendar', 'Replies', 'Clients', 'Channels', 'Prospects', 'Live', 'Onboarding', 'Money', 'Documents', 'Settings']);
   assert.equal(new Set(items.map((i) => i.icon)).size, items.length, 'no two places share an icon');
   for (const i of items) { assert.ok(i.icon.startsWith('<svg'), i.label + ' has an icon'); assert.match(i.label, /^[A-Z][a-z]+$/); }
   // every screen that is not a place sits under one, with a way back
@@ -159,7 +159,8 @@ test('a team member who is not the owner is offered no owner-only place, in the 
   assert.ok(found.includes('Calendar') && found.includes('Team'));
   const owner = shell('admin');
   const all = plain(owner.run("cmdkEntities().filter(x=>x.type==='Screens').map(x=>x.label)"));
-  for (const l of ['Prospects', 'Employees', 'Documents', 'Settings', 'Replies', 'Onboarding', 'No-shows']) assert.ok(all.includes(l), l);
+  for (const l of ['Prospects', 'Documents', 'Settings', 'Replies', 'Onboarding', 'No-shows']) assert.ok(all.includes(l), l);
+  assert.ok(!all.includes('Employees'), 'Employees is gone from the hub');
   for (const l of ['Outreach', 'Calling']) assert.ok(!all.includes(l), l + ' is gone from ⌘K');
 });
 
@@ -170,7 +171,7 @@ test('badges say what they count, in the singular and the plural', () => {
   assert.equal(by.Today.badgeTitle, '1 thing needs you');
   assert.equal(by.Calendar.badgeTitle, '2 calls need an outcome');
   assert.equal(by.Replies.badgeTitle, '1 reply the bot drafted is waiting for you');
-  assert.equal(by.Employees.badge, ''); assert.equal(by.Employees.badgeTitle, '');
+  assert.equal(by.Employees, undefined, 'Employees is gone from the sidebar');
   assert.equal(by.Onboarding.badgeTitle, '3 steps are running late');
   assert.equal(by.Channels.badgeTitle, '9+ unread');
   assert.equal(by.Money.badge, '', 'no count is invented where no screen gives one');
@@ -186,14 +187,13 @@ test('the phone tab bar never holds more than five: four places and More, which 
     assert.deepEqual(tabs.map((t) => />([A-Za-z]+)<\/span><\/button>$/.exec(t)[1]), ['Today', 'Calendar', 'Replies', 'Clients', 'More']);
     assert.ok(tabs[4].startsWith(' active') && tabs[4].includes('aria-current="page"'), 'More is lit when the open screen is behind it');
     assert.ok(tabs[4].includes('onclick="openMore()"'));
-    if (role === 'admin') assert.match(tabs[4], /class="badge red" title="something is waiting in Employees, Onboarding"[^>]*>2</);
-    else assert.match(tabs[4], /class="badge amber" title="something is waiting in Onboarding"[^>]*>1</);
+    assert.match(tabs[4], /class="badge amber" title="something is waiting in Onboarding"[^>]*>1</);
     // the sidebar still lists every place
-    assert.equal(el('navArea').innerHTML.split('<button class="nav-item').length - 1, role === 'admin' ? 12 : 8);
+    assert.equal(el('navArea').innerHTML.split('<button class="nav-item').length - 1, role === 'admin' ? 11 : 8);
     run('openMore()');
     const sheet = el('modal').innerHTML;
     const rows = [...sheet.matchAll(/<span>([^<]+)<\/span>/g)].map((m) => m[1]);
-    assert.deepEqual(rows, [...(role === 'admin' ? ['Channels', 'Prospects', 'Live', 'Employees', 'Onboarding', 'Money', 'Documents', 'Settings'] : ['Channels', 'Prospects', 'Onboarding', 'Money']),
+    assert.deepEqual(rows, [...(role === 'admin' ? ['Channels', 'Prospects', 'Live', 'Onboarding', 'Money', 'Documents', 'Settings'] : ['Channels', 'Prospects', 'Onboarding', 'Money']),
       'Find a client or a screen', 'Switch light / dark', 'Sign out']);
     assert.ok(sheet.includes(`onclick="closeModal();render('journey')" aria-current="page"`));
     assert.ok(sheet.includes('onclick="closeModal();logout()"'), 'a phone can sign out');

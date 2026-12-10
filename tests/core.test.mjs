@@ -439,7 +439,6 @@ const ALIASES = [
   [['journey.js'], { jyOk: 'coreOk', jyE: 'coreEsc', jyAttr: 'coreAttr', jyToday: 'coreTodayKey' }],
   [['settings.js'], { stOk: 'coreOk' }],
   [['drafts.js'], { drA: 'coreAttr' }],
-  [['employees.js'], { empTime: 'coreHm' }],
   [['channels.js'], { chvDate: 'coreToDate', chvDayKey: 'coreDayKey', chvTime: 'coreHm' }],
   /* the client's own pages: they load core.js too, so the escape and the day key
      a client sees are the same one the owner sees */
