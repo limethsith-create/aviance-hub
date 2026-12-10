@@ -716,3 +716,52 @@ function snbWarmText(rand){
 function snbWarmReply(rand){
   return { body: snbPick(SNB_WARM_REPLIES, rand) };
 }
+
+/* ===================== 10. SELF-TEST (is the copy that is running the real one?) ===================== */
+
+/* The engine runs a COPY of this file. This returns one long string made from
+   fixed inputs put through every rule above; the engine hashes it and the test
+   suite hashes it, and the two must agree. A copy with one character wrong in a
+   rule, a pattern or a warm-up note gives a different string. */
+function snbSelfTest(){
+  var seed = 12345;
+  var rand = function(){ seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648 };
+  var s = { timezone: 'America/New_York', window_start: '09:00', window_end: '17:00', active_target: 2, reserve_target: 1,
+    aged_start: 10, dormant_start: 3, new_start: 1, ceiling: 15, grow_every_days: 7, work_days: 6, rest_days: 2,
+    warm_days_new: 14, warm_days_dormant: 7, min_gap_minutes: 12, optout_line: 'Reply no to stop.', postal_address: '1 Test Street' };
+  var out = [], i, j;
+  var days = ['2027-01-15', '2027-03-14', '2027-07-04', '2027-11-07'];
+  var states = ['active', 'warming', 'ready', 'resting'];
+  for (i = 0; i < days.length; i++){
+    var w = snbWindowUtc(days[i], s.timezone, '09:00', '17:00');
+    out.push(w.startMs + '-' + w.endMs + '-' + snbLocalDay(w.startMs, s.timezone));
+    for (j = 0; j < states.length; j++){
+      out.push(JSON.stringify(snbPlanDay({ state: states[j], daily_cap: 4 + i * 3, warm_days_done: i * 2 }, s, days[i], w.startMs - 3600000 + j * 5400000, rand, 5)));
+    }
+  }
+  for (i = 1; i <= 16; i++){
+    out.push(JSON.stringify(snbNextCap({ state: 'active', daily_cap: i, cap_raised_on: '2027-01-0' + (1 + i % 9) },
+      s, { coldPlanned: i, coldSent: i - (i % 4 === 0 ? 2 : 0), hardBounces: i % 5 === 0 ? 1 : 0 }, '2027-01-12')));
+    out.push(JSON.stringify(snbHealth({ daily_cap: i, age_class: ['aged', 'dormant', 'new'][i % 3] },
+      { sent40: 10 + i, bounced40: i % 4, limitHit: i % 7 === 0, authFailed: i % 11 === 0, consecutiveErrors: i % 5 }, s)));
+  }
+  var boxes = [];
+  for (i = 0; i < 7; i++) boxes.push({ id: 'b' + i, email: 'b' + i + '@x.co', state: ['active', 'active', 'ready', 'warming', 'resting', 'paused', 'needs_attention'][i],
+    age_class: ['aged', 'dormant', 'new'][i % 3], active_days: i === 0 ? 6 : 2, warm_days_done: 14, rest_until: i === 4 ? '2027-01-10' : null,
+    state_since: '2027-01-0' + (i + 1) + 'T10:00:00Z' });
+  out.push(JSON.stringify(snbRotate(boxes, s, '2027-01-12')));
+  var lead = { email: 'dana@acme.co', first_name: 'Dana', last_name: '', company: 'Acme {Ltd}', title: '', website: '', custom: { city: 'Austin' } };
+  var tpls = ['{Hi|Hello|Hey} {{first_name|there}}, {quick {question|thought}|one thing} about {{company}} in {{city|your city}}.\n\n{{title|}}\n\nBest',
+    'Hi {{last_name}}', 'Broken {{first_name', '{a|b|c} {{nope|fallback}}'];
+  for (i = 0; i < tpls.length; i++) for (j = 0; j < 3; j++) out.push(JSON.stringify(snbRender({ subject: '{A|B} for {{company}}', body: tpls[i] }, lead, rand)));
+  out.push(snbFooter(s) + '|' + snbFooter({}));
+  var mails = [['mailer-daemon@googlemail.com', 'Delivery Status Notification (Failure)', 'Address not found'], ['a@b.co', 'Out of office', 'I am away'],
+    ['a@b.co', 'Re: hi', 'Please remove me from your list'], ['a@b.co', 'Re: hi', 'No'], ['a@b.co', 'Re: hi', 'Sure, send details\n\nOn Mon, X wrote:\n> unsubscribe'],
+    ['a@b.co', 'Automatic reply: hi', ''], ['postmaster@x.co', 'Undeliverable: hi', '']];
+  for (i = 0; i < mails.length; i++) out.push(snbClassifyReply({ from: mails[i][0], subject: mails[i][1], text: mails[i][2] }));
+  var errs = ['535-5.7.8 Username and Password not accepted', '550 5.4.5 Daily user sending limit exceeded', '550-5.1.1 The email account that you tried to reach does not exist',
+    '421 4.7.0 Try again later', 'connect ETIMEDOUT', '552-5.2.2 The email account is over quota', '550 5.7.1 Unsolicited message blocked', '454 4.7.0 Too many login attempts'];
+  for (i = 0; i < errs.length; i++) out.push(snbSmtpVerdict(errs[i]) + '/' + snbSmtpVerdict({ response: errs[i], responseCode: parseInt(errs[i], 10) || 0 }));
+  for (i = 0; i < 200; i++){ var f = (function(v){ return function(){ return v } })(i / 200); out.push(snbWarmText(f).subject + '~' + snbWarmText(f).body.length + '~' + snbWarmReply(f).body) }
+  return out.join('\n');
+}

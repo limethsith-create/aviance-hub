@@ -24,7 +24,7 @@ import nodemailer from "npm:nodemailer@6.9.16";
 import { ImapFlow } from "npm:imapflow@1.0.171";
 import {
   snbLocalDay, snbAddDays, snbNextCap, snbHealth, snbRotate, snbPlanDay, snbRender, snbFooter,
-  snbClassifyReply, snbSmtpVerdict, snbWarmText, snbWarmReply, snbName,
+  snbClassifyReply, snbSmtpVerdict, snbWarmText, snbWarmReply, snbName, snbSelfTest
 } from "./brain.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
@@ -330,6 +330,11 @@ Deno.serve(async (req) => {
   const started = Date.now();
   if (!(await trusted(req))) return json({ ok: false }, 401);
   const body = await req.json().catch(() => ({}));
+  // Proof that the rules running here are the tested ones: the hash must match the test suite's.
+  if (body?.selftest === true) {
+    const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(snbSelfTest()));
+    return json({ ok: true, selftest: [...new Uint8Array(d)].map((x) => x.toString(16).padStart(2, "0")).join("") });
+  }
   const left = () => BUDGET_MS - (Date.now() - started);
   const out: Row = { ok: true, planned: 0, sent: 0, warm: 0, failed: 0, skipped: 0, rehearsed: 0,
     replies: 0, optouts: 0, bounces: 0, rescued: 0, warm_replies: 0, read_errors: 0 };
