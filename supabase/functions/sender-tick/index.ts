@@ -1,0 +1,382 @@
+// Aviance OS — the Sender. Runs every two minutes on a timer (pg_cron), with no person and no
+// LLM involved. It mails Aviance's own cold leads from the owner's Gmail inboxes.
+//
+// Every decision (how many, when, which inbox works and which rests, the words) is made by
+// brain.ts, which is a generated copy of sender-brain.js and is unit-tested. This file only
+// does the input and output: read the database, open SMTP / IMAP, write back what happened.
+//
+// One tick, in order:
+//   1. settings; if the Sender is off, do nothing at all
+//   2. once a day (the first tick of the day in the sending time zone): health, caps,
+//      rotation, and the day's send times for every inbox
+//   3. send what is due now (claimed first, so nothing is ever sent twice)
+//   4. read a few inboxes for replies, opt-outs, bounces, and warm-up mail
+//
+// Who may call it: only a caller with the header x-aviance-secret (the cron job). Anyone else
+// gets 401. App passwords come from Vault through sender_inbox_secret() and are never logged
+// or put in an error message.
+//
+// Supabase edge functions cannot open ports 25 or 587, so SMTP is 465 (TLS from the start).
+
+// deno-lint-ignore-file no-explicit-any
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import nodemailer from "npm:nodemailer@6.9.16";
+import { ImapFlow } from "npm:imapflow@1.0.171";
+import {
+  snbLocalDay, snbAddDays, snbNextCap, snbHealth, snbRotate, snbPlanDay, snbRender, snbFooter,
+  snbClassifyReply, snbSmtpVerdict, snbWarmText, snbWarmReply, snbName,
+} from "./brain.ts";
+
+const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
+const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+const sb = createClient(SUPABASE_URL, SERVICE_KEY, { auth: { persistSession: false } });
+
+const BUDGET_MS = 50_000;        // stop starting new work after this; the next tick carries on
+const SEND_PARALLEL = 4;
+const SMTP_TIMEOUT_MS = 25_000;
+const IMAP_TIMEOUT_MS = 15_000;
+const READ_PER_TICK = 3;         // inboxes read per tick
+const READ_EVERY_MIN = 20;       // an inbox is read at most this often
+const POOL = ["warming", "ready", "active", "resting"];
+
+type Row = Record<string, any>;
+const rand = () => Math.random();
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+
+/** An error as text, with the password (and anything that looks like one) taken out. */
+function scrub(e: unknown, secret?: string): string {
+  let t = String((e as any)?.response ?? (e as any)?.message ?? e ?? "").replace(/\s+/g, " ").trim();
+  if (secret) t = t.split(secret).join("[hidden]");
+  return t.slice(0, 400);
+}
+
+async function note(kind: string, detail: string, inboxId: string | null = null) {
+  await sb.from("sender_events").insert({ kind, detail: detail.slice(0, 590), inbox_id: inboxId });
+}
+
+let secretCache: string | null = null;
+async function trusted(req: Request): Promise<boolean> {
+  const given = req.headers.get("x-aviance-secret") ?? "";
+  if (!given) return false;
+  if (secretCache == null) {
+    const { data, error } = await sb.rpc("aviance_webhook_secret");
+    if (error || !data) return false;
+    secretCache = String(data);
+  }
+  return given === secretCache;
+}
+
+// ───────────────────────── 2. the daily brain ─────────────────────────
+
+/** Health, caps, day counters. Runs once per day, before rotation. */
+async function dailyReview(inboxes: Row[], settings: Row, today: string) {
+  const yesterday = snbAddDays(today, -1);
+  const { data: slots } = await sb.from("sender_slots").select("inbox_id,kind,status").eq("day", yesterday).eq("kind", "cold");
+  const since = new Date(Date.now() - 36 * 3600_000).toISOString();
+  const { data: bounced } = await sb.from("sender_leads").select("inbox_id").eq("status", "bounced").gte("bounced_at", since);
+
+  for (const b of inboxes) {
+    if (b.state === "paused" || b.state === "needs_attention") continue;
+    const mine = (slots ?? []).filter((s) => s.inbox_id === b.id);
+    const y = {
+      coldPlanned: mine.length,
+      coldSent: mine.filter((s) => s.status === "sent").length,
+      hardBounces: (bounced ?? []).filter((l) => l.inbox_id === b.id).length,
+      limitHit: false,   // a limit is acted on the moment it happens (see sendFailed)
+    };
+    const patch: Row = {};
+
+    // the last 40 cold sends from this inbox: how many bounced
+    const { data: last } = await sb.from("sender_leads").select("status").eq("inbox_id", b.id)
+      .in("status", ["sent", "replied", "unsubscribed", "bounced"]).order("sent_at", { ascending: false }).limit(40);
+    const health = snbHealth(b, {
+      sent40: (last ?? []).length, bounced40: (last ?? []).filter((l) => l.status === "bounced").length,
+      limitHit: false, authFailed: false, consecutiveErrors: b.consecutive_errors,
+    }, settings);
+
+    if (health.action === "rest" && b.state !== "resting") {
+      patch.state = "resting"; patch.state_since = new Date().toISOString();
+      patch.rest_until = snbAddDays(today, health.restDays); patch.daily_cap = health.cap;
+      patch.active_days = 0; patch.consecutive_errors = 0;
+      await note("rested", snbName(b) + ": " + health.reason, b.id);
+    } else {
+      const next = snbNextCap(b, settings, y, today);
+      if (next.cap !== b.daily_cap) patch.daily_cap = next.cap;
+      if (next.raised) { patch.cap_raised_on = today; await note("cap_raised", snbName(b) + ": " + next.reason, b.id); }
+      else if (!b.cap_raised_on && b.state === "active") patch.cap_raised_on = today;   // start the clock
+      if (b.state === "active") patch.active_days = (b.active_days ?? 0) + 1;
+      if (b.state === "warming") patch.warm_days_done = (b.warm_days_done ?? 0) + 1;
+    }
+    if (Object.keys(patch).length) {
+      await sb.from("sender_inboxes").update(patch).eq("id", b.id);
+      Object.assign(b, patch);
+    }
+  }
+}
+
+/** Who works and who rests. Safe to run more than once a day: it only moves what the rules say. */
+async function rotate(inboxes: Row[], settings: Row, today: string, withAdvice: boolean) {
+  const { changes, advice } = snbRotate(inboxes, settings, today);
+  for (const c of changes ?? []) {
+    const b = inboxes.find((x) => x.id === c.id);
+    if (!b) continue;
+    const patch: Row = { state: c.state, state_since: new Date().toISOString(), rest_until: c.rest_until ?? null, active_days: c.active_days ?? 0 };
+    // an inbox that starts working starts its grow-clock
+    if (c.state === "active" && !b.cap_raised_on) patch.cap_raised_on = today;
+    await sb.from("sender_inboxes").update(patch).eq("id", b.id);
+    Object.assign(b, patch);
+    if (c.reason) await note("rotated", c.reason, b.id);
+  }
+  if (withAdvice) for (const a of advice ?? []) await note("advice", a);
+}
+
+/** Give every pool inbox with no slots today its send times. Returns how many slots were made. */
+async function planMissing(inboxes: Row[], settings: Row, today: string): Promise<number> {
+  const pool = inboxes.filter((b) => POOL.includes(b.state));
+  if (!pool.length) return 0;
+  const { data: have } = await sb.from("sender_slots").select("inbox_id").eq("day", today);
+  const planned = new Set((have ?? []).map((s) => s.inbox_id));
+  const rows: Row[] = [];
+  for (const b of pool) {
+    if (planned.has(b.id)) continue;
+    for (const s of snbPlanDay(b, settings, today, Date.now(), rand, pool.length)) {
+      rows.push({ inbox_id: b.id, day: today, due_at: s.due_at, kind: s.kind });
+    }
+  }
+  if (rows.length) await sb.from("sender_slots").insert(rows);
+  return rows.length;
+}
+
+// ───────────────────────── 3. sending ─────────────────────────
+
+function transport(email: string, pass: string) {
+  return nodemailer.createTransport({
+    host: "smtp.gmail.com", port: 465, secure: true, auth: { user: email, pass },
+    connectionTimeout: 15_000, greetingTimeout: 10_000, socketTimeout: 20_000,
+  });
+}
+
+function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+  return Promise.race([p, new Promise<T>((_, no) => setTimeout(() => no(new Error(what + " took too long.")), ms))]);
+}
+
+/** The inbox has a problem of its own. Stop it now; do not wait for tomorrow. */
+async function inboxTrouble(b: Row, verdict: string, settings: Row, today: string) {
+  const health = snbHealth(b, { authFailed: verdict === "auth", limitHit: verdict === "limit", sent40: 0, bounced40: 0, consecutiveErrors: 0 }, settings);
+  const patch: Row = { state_since: new Date().toISOString() };
+  if (health.action === "needs_attention") patch.state = "needs_attention";
+  else { patch.state = "resting"; patch.rest_until = snbAddDays(today, health.restDays); patch.daily_cap = health.cap; patch.active_days = 0; }
+  await sb.from("sender_inboxes").update(patch).eq("id", b.id);
+  await sb.from("sender_slots").update({ status: "skipped", error: "Inbox stopped: " + health.reason.slice(0, 200), done_at: new Date().toISOString() })
+    .eq("inbox_id", b.id).eq("status", "due");
+  await note(health.action === "needs_attention" ? "needs_you" : "rested", snbName(b) + ": " + health.reason, b.id);
+  Object.assign(b, patch);
+}
+
+async function sendOne(claim: Row, ctx: { inboxes: Row[]; settings: Row; messages: Row[]; today: string; dry: boolean }, out: Row) {
+  const b = ctx.inboxes.find((x) => x.id === claim.inbox_id);
+  const unsent = (verdict: string, error: string) => sb.rpc("sender_mark_unsent", { p_slot: claim.slot_id, p_verdict: verdict, p_error: error });
+  if (!b) { await unsent("lead_back", "The inbox is gone."); return; }
+
+  // what to say, and to whom
+  let to = "", subject = "", text = "", messageId: string | null = null;
+  const headers: Record<string, string> = {};
+  if (claim.kind === "cold") {
+    const { data: lead } = await sb.from("sender_leads").select("*").eq("id", claim.lead_id).maybeSingle();
+    if (!lead) { await unsent("lead_back", "The lead is gone."); return; }
+    // try the messages in a random order; the first that can be written for this lead goes
+    const order = ctx.messages.slice().sort(() => rand() - 0.5);
+    let why = "There is no active message.";
+    let done: Row | null = null;
+    for (const m of order) {
+      const r = snbRender(m, lead, rand);
+      if (r.skip) { why = r.skip; continue; }
+      done = r; messageId = m.id; break;
+    }
+    if (!done) { await unsent(order.length ? "lead_skip" : "lead_back", "Not sent: " + why); out.skipped++; return; }
+    to = lead.email; subject = done.subject; text = done.body + "\n\n" + snbFooter(ctx.settings);
+    headers["List-Unsubscribe"] = "<mailto:" + b.email + "?subject=unsubscribe>";
+  } else {
+    const others = ctx.inboxes.filter((x) => x.id !== b.id && POOL.includes(x.state));
+    if (!others.length) { await unsent("lead_back", "No other inbox to write to."); return; }
+    const w = snbWarmText(rand);
+    to = others[Math.floor(rand() * others.length)].email; subject = w.subject; text = w.body;
+    headers["X-Aviance-Warm"] = "1";
+  }
+
+  if (ctx.dry) { await unsent("lead_back", "Rehearsal: would have sent to " + to); out.rehearsed++; return; }
+
+  let pass = "";
+  try {
+    const sec = await sb.rpc("sender_inbox_secret", { p_id: b.id });
+    pass = String(sec.data ?? "");
+    if (sec.error || !pass) throw Object.assign(new Error("No app password is stored for this inbox."), { responseCode: 535 });
+    const from = b.display_name ? { name: b.display_name, address: b.email } : b.email;
+    const info: any = await withTimeout(transport(b.email, pass).sendMail({ from, to, subject, text, headers }), SMTP_TIMEOUT_MS, "Gmail");
+    await sb.rpc("sender_mark_sent", { p_slot: claim.slot_id, p_to: to, p_subject: subject, p_smtp_id: String(info?.messageId ?? ""), p_message: messageId });
+    if (claim.kind === "cold") out.sent++; else out.warm++;
+  } catch (e) {
+    const verdict = snbSmtpVerdict(e);
+    const msg = scrub(e, pass);
+    await unsent(verdict, msg);
+    out.failed++;
+    if (verdict === "auth" || verdict === "limit") await inboxTrouble(b, verdict, ctx.settings, ctx.today);
+  }
+}
+
+// ───────────────────────── 4. reading ─────────────────────────
+
+const addrOf = (s: string) => (String(s || "").match(/[A-Z0-9._%+'-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)+/i) ?? [""])[0].toLowerCase();
+
+/** The plain text of a raw message, roughly: everything after the headers, quoted-printable soft breaks undone. */
+function bodyOf(raw: string): string {
+  const cut = raw.search(/\r?\n\r?\n/);
+  return (cut < 0 ? raw : raw.slice(cut)).replace(/=\r?\n/g, "").replace(/<[^>]+>/g, " ").slice(0, 20_000);
+}
+const headerOf = (raw: string, name: string) => {
+  const cut = raw.search(/\r?\n\r?\n/);
+  const m = (cut < 0 ? raw : raw.slice(0, cut)).match(new RegExp("^" + name + ":\\s*(.*)$", "im"));
+  return m ? m[1].trim() : "";
+};
+
+async function readOne(b: Row, ctx: { inboxes: Row[]; dry: boolean }, out: Row) {
+  let pass = "";
+  const patch: Row = { last_checked_at: new Date().toISOString() };
+  let client: any = null;
+  try {
+    const sec = await sb.rpc("sender_inbox_secret", { p_id: b.id });
+    pass = String(sec.data ?? "");
+    if (!pass) return;
+    client = new ImapFlow({ host: "imap.gmail.com", port: 993, secure: true, auth: { user: b.email, pass }, logger: false,
+      socketTimeout: IMAP_TIMEOUT_MS, greetingTimeout: 10_000 });
+    await withTimeout(client.connect(), IMAP_TIMEOUT_MS, "Gmail (reading)");
+    const mine = new Set(ctx.inboxes.map((x) => x.email));
+
+    // Warm mail that landed in Spam goes back to the inbox: the strongest "this sender is fine" signal.
+    try {
+      const lock = await client.getMailboxLock("[Gmail]/Spam");
+      try {
+        const uids: number[] = (await client.search({ header: { "x-aviance-warm": "1" } }, { uid: true })) || [];
+        if (uids.length) { await client.messageMove(uids.slice(0, 20), "INBOX", { uid: true }); out.rescued += Math.min(uids.length, 20); }
+      } finally { lock.release(); }
+    } catch (_) { /* no Spam folder under that name: nothing to rescue */ }
+
+    const lock = await client.getMailboxLock("INBOX");
+    try {
+      const uidNext = Number(client.mailbox?.uidNext ?? 1);
+      let seen = Number(b.imap_uid_seen ?? 0);
+      // First read of an inbox: start from now, never work through years of old mail.
+      if (!seen) { patch.imap_uid_seen = Math.max(0, uidNext - 1); return; }
+      if (uidNext - 1 <= seen) return;
+      let handled = 0, top = seen;
+      const replies: { to: string; subject: string; ref: string }[] = [];
+      for await (const m of client.fetch(`${seen + 1}:*`, { uid: true, envelope: true, source: { maxLength: 24_000 } }, { uid: true })) {
+        if (handled >= 50) break;
+        handled++; top = Math.max(top, Number(m.uid));
+        const raw = m.source ? new TextDecoder().decode(m.source) : "";
+        const from = (m.envelope?.from?.[0]?.address ?? "").toLowerCase();
+        const subject = String(m.envelope?.subject ?? "");
+        // warm mail from one of our own inboxes: read it, star it, answer about half
+        if (headerOf(raw, "X-Aviance-Warm") || mine.has(from)) {
+          await client.messageFlagsAdd(String(m.uid), ["\\Seen", "\\Flagged"], { uid: true });
+          if (mine.has(from) && !/^re:/i.test(subject) && rand() < 0.5) replies.push({ to: from, subject, ref: String(m.envelope?.messageId ?? "") });
+          continue;
+        }
+        const kind = snbClassifyReply({ from, subject, text: bodyOf(raw), headers: raw.slice(0, 4000) });
+        if (kind === "bounce") {
+          // the address that failed is in the notice; try each address in it that is not ours
+          const found = new Set((bodyOf(raw).match(/[A-Z0-9._%+'-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)+/gi) ?? []).map((a) => a.toLowerCase()));
+          for (const a of found) {
+            if (mine.has(a) || /mailer-daemon|postmaster|googlemail\.com$/.test(a)) continue;
+            const r = await sb.rpc("sender_mark_inbound", { p_inbox: b.id, p_email: a, p_kind: "bounce" });
+            if (r.data === true) { out.bounces++; break; }
+          }
+        } else if (kind === "reply" || kind === "optout") {
+          const r = await sb.rpc("sender_mark_inbound", { p_inbox: b.id, p_email: addrOf(from), p_kind: kind });
+          if (r.data === true) { if (kind === "optout") out.optouts++; else out.replies++; }
+        }
+      }
+      patch.imap_uid_seen = top;
+      // answer the warm notes (outside the fetch loop; SMTP, from this inbox)
+      if (!ctx.dry) for (const r of replies.slice(0, 2)) {
+        try {
+          await withTimeout(transport(b.email, pass).sendMail({
+            from: b.display_name ? { name: b.display_name, address: b.email } : b.email, to: r.to,
+            subject: "Re: " + r.subject, text: snbWarmReply(rand).body,
+            headers: { "X-Aviance-Warm": "1", ...(r.ref ? { "In-Reply-To": r.ref, References: r.ref } : {}) },
+          }), SMTP_TIMEOUT_MS, "Gmail");
+          out.warm_replies++;
+        } catch (_) { /* a missed warm reply is not worth an error */ }
+      }
+    } finally { lock.release(); }
+  } catch (e) {
+    const msg = scrub(e, pass);
+    // only a refused password changes anything; every other read failure is just noted
+    if (/AUTHENTICATIONFAILED|Invalid credentials|Application-specific password/i.test(msg)) {
+      await sb.from("sender_inboxes").update({ state: "needs_attention", state_since: new Date().toISOString(), last_error: "Google refused the app password." }).eq("id", b.id);
+      await note("needs_you", snbName(b) + ": Google refused the app password when reading the inbox. Replace the password to bring it back.", b.id);
+    } else patch.last_error = ("Could not read the inbox: " + msg).slice(0, 480);
+    out.read_errors++;
+  } finally {
+    try { await client?.logout(); } catch (_) { /* already closed */ }
+    await sb.from("sender_inboxes").update(patch).eq("id", b.id);
+  }
+}
+
+// ───────────────────────── the tick ─────────────────────────
+
+Deno.serve(async (req) => {
+  const started = Date.now();
+  if (!(await trusted(req))) return json({ ok: false }, 401);
+  const body = await req.json().catch(() => ({}));
+  const left = () => BUDGET_MS - (Date.now() - started);
+  const out: Row = { ok: true, planned: 0, sent: 0, warm: 0, failed: 0, skipped: 0, rehearsed: 0,
+    replies: 0, optouts: 0, bounces: 0, rescued: 0, warm_replies: 0, read_errors: 0 };
+
+  try {
+    const { data: settings, error: se } = await sb.from("sender_settings").select("*").eq("id", 1).maybeSingle();
+    if (se || !settings) return json({ ok: false, error: "No settings." }, 500);
+    if (!settings.enabled) return json({ ok: true, off: true });
+    const dry = !!settings.rehearsal || body?.dry === true;
+    out.mode = dry ? "rehearsal" : "live";
+
+    const { data: inboxRows } = await sb.from("sender_inboxes").select("*").order("created_at");
+    const inboxes: Row[] = inboxRows ?? [];
+    const today = snbLocalDay(Date.now(), settings.timezone);
+
+    // 2. once a day. The insert can only succeed once per day (unique index), so two
+    //    overlapping ticks cannot both run the review.
+    const first = await sb.from("sender_events").insert({ kind: "day_planned", detail: today });
+    if (!first.error) {
+      await dailyReview(inboxes, settings, today);
+      await rotate(inboxes, settings, today, true);
+    } else if (inboxes.some((b) => b.state === "ready")) {
+      // an inbox was added or handed back during the day: let it take an empty place
+      await rotate(inboxes, settings, today, false);
+    }
+    out.planned = await planMissing(inboxes, settings, today);
+
+    // 3. send
+    const { data: messages } = await sb.from("sender_messages").select("id,subject,body").eq("active", true);
+    const { data: claims, error: ce } = await sb.rpc("sender_claim_due", { p_limit: SEND_PARALLEL });
+    if (ce) throw new Error("Could not take the due sends: " + ce.message);
+    const ctx = { inboxes, settings, messages: messages ?? [], today, dry };
+    await Promise.all((claims ?? []).map((c: Row) => sendOne(c, ctx, out).catch(async (e) => {
+      out.failed++;
+      await sb.rpc("sender_mark_unsent", { p_slot: c.slot_id, p_verdict: "temporary", p_error: scrub(e) });
+    })));
+
+    // 4. read, while there is time
+    const stale = new Date(Date.now() - READ_EVERY_MIN * 60_000).toISOString();
+    const toRead = inboxes.filter((b) => POOL.includes(b.state) && (!b.last_checked_at || b.last_checked_at < stale))
+      .sort((a, b) => String(a.last_checked_at ?? "").localeCompare(String(b.last_checked_at ?? ""))).slice(0, READ_PER_TICK);
+    for (const b of toRead) {
+      if (left() < IMAP_TIMEOUT_MS + 8_000) break;
+      await readOne(b, { inboxes, dry }, out);
+    }
+    return json(out);
+  } catch (e) {
+    return json({ ...out, ok: false, error: scrub(e) }, 500);
+  }
+});

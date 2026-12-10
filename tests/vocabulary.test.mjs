@@ -23,7 +23,9 @@ const RETIRED = ['warming_up', 'setting_up'];
    outreach provider's own words for an inbox warming up, a message on its way
    out, or a campaign that has run its course — nothing to do with a client's
    stage. */
-const PROVIDER_WORDS = new Set(['outreach.js', 'outreach-demo.js', 'outreach-adapter.js', 'outreach-smartlead.js', 'outreach-instantly.js']);
+const PROVIDER_WORDS = new Set(['outreach.js', 'outreach-demo.js', 'outreach-adapter.js', 'outreach-smartlead.js', 'outreach-instantly.js',
+  /* the Sender's own inbox states ('warming') and lead states: not client stages */
+  'sender-brain.js']);
 
 const strip = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 
