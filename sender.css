@@ -1,0 +1,93 @@
+/* The Sender screen: Aviance's own cold email. One long page, six parts. Quiet
+   by default; red only where an inbox or a missing piece needs the owner. */
+.sn{display:flex;flex-direction:column;gap:14px}
+.sn .section-head{margin-top:18px;display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+.sn-pad{padding:18px 20px}
+.sn-pad p{margin:8px 0 0;color:var(--muted);font-size:var(--fs-small);line-height:1.6}
+.sn-sub{display:block;font-size:var(--fs-min);color:var(--muted);margin-top:2px}
+.section-head .sn-sub{display:inline;margin:0}
+.sn-hint{margin:10px 0 0;font-size:var(--fs-min);color:var(--muted);line-height:1.65}
+.sn-quiet{color:var(--muted);font-size:var(--fs-small)}
+.sn-note{margin:8px 0 0;font-size:var(--fs-small);line-height:1.5}
+.sn-bad{color:var(--red-brand,#C42408)}
+
+/* the status card: the switch, a line in plain words, and today's numbers */
+.sn-status{padding:20px;border-left:4px solid var(--border)}
+.sn-status.sn-on{border-left-color:var(--green,#1B7F4B)}
+.sn-status-top{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap}
+.sn-status-say{display:flex;align-items:center;gap:12px;min-width:0}
+.sn-line{margin:0;font-weight:600;line-height:1.4}
+.sn-switches{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.sn-check{display:inline-flex;align-items:center;gap:8px;font-size:var(--fs-small);cursor:pointer}
+.sn-check input{width:18px;height:18px}
+.sn-real{margin:12px 0 0;font-size:var(--fs-min);color:var(--muted);line-height:1.6}
+.sn-nums{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:0;margin:16px 0 0;border:1px solid var(--border)}
+.sn-num{padding:12px 14px;border-right:1px solid var(--border-soft)}
+.sn-num:last-child{border-right:0}
+.sn-num dt{font-size:var(--fs-min);color:var(--muted)}
+.sn-num dd{margin:4px 0 0;font-size:22px;font-weight:700;font-variant-numeric:tabular-nums}
+.sn-warn,.sn-soft{margin:14px 0 0;padding:0 0 0 18px;font-size:var(--fs-small);line-height:1.6}
+.sn-warn{color:var(--red-brand,#C42408)}
+.sn-soft{color:var(--muted)}
+
+/* tables: inboxes, leads, messages, the do-not-email list */
+.sn-scroll{overflow-x:auto;border:1px solid var(--border)}
+.sn-tab{width:100%;border-collapse:collapse;font-size:var(--fs-small)}
+.sn-tab th,.sn-tab td{padding:10px 12px;text-align:left;border-bottom:1px solid var(--border-soft);vertical-align:top}
+.sn-tab thead th{font-size:var(--fs-min);color:var(--muted);font-weight:600;white-space:nowrap}
+.sn-tab td.fig,.sn-tab th.fig{font-variant-numeric:tabular-nums;white-space:nowrap}
+.sn-tab tbody:last-child tr:last-child td{border-bottom:0}
+.sn-grp th{background:var(--surface-2,rgba(0,0,0,.03));font-size:var(--fs-min);letter-spacing:.04em;color:var(--muted)}
+.sn-mail{font-weight:600;overflow-wrap:anywhere}
+.sn-chip{white-space:nowrap}
+.sn-lasterr{max-width:240px;color:var(--red-brand,#C42408);font-size:var(--fs-min);overflow-wrap:anywhere}
+.sn-acts{white-space:nowrap}
+.sn-acts .btn{margin:0 6px 4px 0}
+.btn.sn-sm{min-height:32px;padding:5px 10px;font-size:var(--fs-min)}
+.sn-list{list-style:none;margin:0;padding:0;border:1px solid var(--border)}
+.sn-list li{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 14px;border-bottom:1px solid var(--border-soft)}
+.sn-list li:last-child{border-bottom:0}
+
+/* forms */
+.sn-form{padding:20px}
+.sn-form h4{margin:0 0 10px}
+.sn-form .field{margin-top:12px}
+.sn-form textarea{width:100%;min-height:150px;font-family:inherit;line-height:1.5}
+.sn-act{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}
+.sn-help{margin:0 0 4px;padding-left:20px;font-size:var(--fs-small);color:var(--muted);line-height:1.7}
+.sn-inline{display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap}
+.sn-inline-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.sn-verify{margin:0 0 10px;font-size:var(--fs-small);line-height:1.6}
+.sn-map{margin:10px 0;font-size:var(--fs-min);color:var(--muted);line-height:1.7}
+
+/* the preview of one email, as the reader would get it */
+.sn-preview{border-left:4px solid var(--border)}
+.sn-prev-head{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+.sn-prev-sub{margin:12px 0 0;font-weight:600}
+.sn-prev-sub .sn-sub{font-weight:400}
+.sn-prev-body{margin:10px 0 0;padding:14px;background:var(--surface-2,rgba(0,0,0,.03));border:1px solid var(--border-soft);
+  font-family:inherit;font-size:var(--fs-small);line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere}
+
+/* the brain's rules: a label, the field, and one line saying what it does */
+.sn-rule{display:grid;grid-template-columns:minmax(160px,240px) 1fr;gap:14px;padding:12px 0;border-bottom:1px solid var(--border-soft);align-items:start}
+.sn-rule>label{font-weight:600;font-size:var(--fs-small);padding-top:10px}
+.sn-rule-f{display:flex;flex-direction:column;gap:6px;min-width:0}
+.sn-rule-f input{max-width:340px;min-height:40px;padding:8px 10px}
+.sn-rule-f input[type=number],.sn-rule-f input[type=time]{max-width:140px}
+.sn-rule-f small{color:var(--muted);font-size:var(--fs-min);line-height:1.5}
+
+/* the diary */
+.sn-diary{list-style:none;margin:0;padding:0;border:1px solid var(--border)}
+.sn-diary li{display:grid;grid-template-columns:120px 1fr;gap:12px;padding:10px 14px;border-bottom:1px solid var(--border-soft)}
+.sn-diary li:last-child{border-bottom:0}
+.sn-when{font-family:var(--mono);font-size:var(--fs-min);color:var(--muted);font-variant-numeric:tabular-nums}
+.sn-what{line-height:1.5;overflow-wrap:anywhere}
+
+@media(max-width:760px){
+  .sn-nums{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .sn-num:nth-child(3){border-right:0}
+  .sn-num:nth-child(-n+3){border-bottom:1px solid var(--border-soft)}
+  .sn-rule{grid-template-columns:1fr;gap:6px}
+  .sn-rule>label{padding-top:0}
+  .sn-diary li{grid-template-columns:1fr;gap:2px}
+}
