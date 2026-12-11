@@ -139,7 +139,7 @@ test('index.html loads no file twice, none for a removed screen, and npm run che
 test('the sidebar: twelve plain places for the owner, each with its own icon, most used first', () => {
   const { run } = shell('admin');
   const items = plain(run('navItems()'));
-  assert.deepEqual(items.map((i) => i.label), ['Today', 'Calendar', 'Replies', 'Clients', 'Channels', 'Prospects', 'Sender', 'Live', 'Onboarding', 'Money', 'Documents', 'Settings']);
+  assert.deepEqual(items.map((i) => i.label), ['Today', 'Calendar', 'Replies', 'Clients', 'Channels', 'Prospects', 'Outreach', 'Live', 'Onboarding', 'Money', 'Documents', 'Settings']);
   assert.equal(new Set(items.map((i) => i.icon)).size, items.length, 'no two places share an icon');
   for (const i of items) { assert.ok(i.icon.startsWith('<svg'), i.label + ' has an icon'); assert.match(i.label, /^[A-Z][a-z]+$/); }
   // every screen that is not a place sits under one, with a way back
@@ -161,7 +161,12 @@ test('a team member who is not the owner is offered no owner-only place, in the 
   const all = plain(owner.run("cmdkEntities().filter(x=>x.type==='Screens').map(x=>x.label)"));
   for (const l of ['Prospects', 'Documents', 'Settings', 'Replies', 'Onboarding', 'No-shows']) assert.ok(all.includes(l), l);
   assert.ok(!all.includes('Employees'), 'Employees is gone from the hub');
-  for (const l of ['Outreach', 'Calling']) assert.ok(!all.includes(l), l + ' is gone from ⌘K');
+  assert.ok(!all.includes('Calling'), 'Calling is gone from ⌘K');
+  // the owner's own cold email is called Outreach on the screen; its route, files and tables still say sender
+  assert.ok(all.includes('Outreach') && !all.includes('Sender'), 'the cold-email screen is found as Outreach, once');
+  assert.equal(all.filter((l) => l === 'Outreach').length, 1, 'and there is only one Outreach');
+  assert.equal(owner.run("views.sender.title"), 'Outreach');
+  assert.ok(!found.includes('Outreach'), 'and it is the owner\'s alone');
 });
 
 test('badges say what they count, in the singular and the plural', () => {
@@ -193,7 +198,7 @@ test('the phone tab bar never holds more than five: four places and More, which 
     run('openMore()');
     const sheet = el('modal').innerHTML;
     const rows = [...sheet.matchAll(/<span>([^<]+)<\/span>/g)].map((m) => m[1]);
-    assert.deepEqual(rows, [...(role === 'admin' ? ['Channels', 'Prospects', 'Sender', 'Live', 'Onboarding', 'Money', 'Documents', 'Settings'] : ['Channels', 'Prospects', 'Onboarding', 'Money']),
+    assert.deepEqual(rows, [...(role === 'admin' ? ['Channels', 'Prospects', 'Outreach', 'Live', 'Onboarding', 'Money', 'Documents', 'Settings'] : ['Channels', 'Prospects', 'Onboarding', 'Money']),
       'Find a client or a screen', 'Switch light / dark', 'Sign out']);
     assert.ok(sheet.includes(`onclick="closeModal();render('journey')" aria-current="page"`));
     assert.ok(sheet.includes('onclick="closeModal();logout()"'), 'a phone can sign out');

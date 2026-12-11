@@ -532,7 +532,7 @@ const views={
   monthEnd:{fn:()=>V('viewMonthEnd'),title:'Month end',sub:'Close the months and settle what is owed',back:()=>render('money')},
   ending:{fn:()=>V('viewEnding'),title:'Ending',sub:'Clients on their way out, and the final figure',back:()=>render('money')},
   dataDeletion:{fn:()=>V('viewDataDeletion'),title:'Data deletion',sub:'What goes, and what we keep',back:()=>render('ending')},
-  sender:{fn:()=>V('viewSender'),title:'Sender',sub:'Aviance\'s own cold email, from your own inboxes',wide:true,owner:true},
+  sender:{fn:()=>V('viewSender'),title:'Outreach',sub:'Cold email from your own inboxes',wide:true,owner:true},
   live:{fn:()=>V('viewLive'),title:'Live',sub:'Who is on aviance.online right now',owner:true},
   documents:{fn:()=>V('viewDocuments'),title:'Documents',sub:'Everything a client receives, live',owner:true},
   settings:{fn:()=>V('viewSettings'),title:'Settings',sub:'You, the calendar, and how you are paid',owner:true},
@@ -700,7 +700,7 @@ function navItems(){
     {view:'clients',icon:I.clients,label:'Clients',badge:'',also:['client','needsYou','clientPeople','onboarding','onboardingClient']},
     {view:'channels',icon:I.chat,label:'Channels',badge:ch,tone:'red',badgeTitle:ch?ch+' unread':''},
     {view:'prospects',icon:I.inquiry,label:'Prospects',badge:'',also:['prospect']},
-    {view:'sender',icon:I.send,label:'Sender',badge:snd,tone:'red',badgeTitle:say(snd,'inbox needs you','inboxes need you')},
+    {view:'sender',icon:I.send,label:'Outreach',badge:snd,tone:'red',badgeTitle:say(snd,'inbox needs you','inboxes need you')},
     {view:'live',icon:I.pulse,label:'Live',badge:n('lvNavCount'),tone:lvNavToneSafe(),badgeTitle:'people on aviance.online right now'},
     {view:'journey',icon:I.steps,label:'Onboarding',badge:late,tone:'amber',badgeTitle:say(late,'step is running late','steps are running late')},
     {view:'money',icon:I.money,label:'Money',badge:money,tone:'red',badgeTitle:say(money,'payment or refund needs you','payments and refunds need you'),also:['billing','monthEnd','ending','dataDeletion']},
@@ -924,7 +924,7 @@ function cmdkActions(){return [
 ];}
 /* [view, what it is called, other words people type]. The sidebar's places first, then the pages inside them. */
 const CMDK_SCREENS=[['home','Today','dashboard home'],['calendar','Calendar','calls bookings meetings'],['drafts','Replies','drafts bot approve inbox'],['clients','Clients','book list'],['prospects','Prospects','leads prospect window emails replies sequence'],
-  ['channels','Channels','messages chat'],['sender','Sender','send email inboxes leads outreach'],['journey','Onboarding','new clients steps launch'],
+  ['channels','Channels','messages chat'],['sender','Outreach','send email inboxes leads sender cold replies sent'],['journey','Onboarding','new clients steps launch'],
   ['billing','Invoices','billing money paid'],['documents','Documents','agreement welcome invoice'],['settings','Settings','preferences'],
   ['needsYou','Needs you','behind attention'],['funnel','Funnel','enquiries wins'],['noShows','No-shows','missed calls'],['requests','Requests','client asks questions'],
   ['friday','Friday update','weekly note'],['monthEnd','Month end','close months'],['ending','Ending','wrap up leaving cancel'],['dataDeletion','Data deletion','remove erase privacy'],
