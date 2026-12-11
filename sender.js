@@ -1,17 +1,20 @@
-/* ===================== AVIANCE OS — Sender (sender.js) ===================
-   Aviance's own cold email, sent from the owner's own Gmail inboxes.
+/* ===================== AVIANCE OS — Outreach (sender.js) =================
+   Aviance's own cold email, sent from the owner's own Gmail inboxes. The
+   owner sees this screen as "Outreach"; the route, the files, the functions
+   and the database still say "sender", and must (tests and tables hold them).
 
    The sending is not done here. A timer in the database wakes the engine
    (supabase/functions/sender-tick) every two minutes, and the engine's "brain"
    (sender-brain.js) decides which inbox sends what and when. This screen is
    where the owner feeds it and watches it:
 
-     1. the master switch, and today's numbers
-     2. the inboxes (added with a Google app password)
-     3. the leads (a CSV, read in the browser, imported in chunks)
-     4. the messages (several versions, so no two inboxes send the same copy)
-     5. the brain's rules
-     6. the diary the brain keeps, in plain English
+     a status strip, always there: the switch, rehearsal, today's numbers
+     and then ONE tab at a time:
+       Emails    every reply, and every cold email sent
+       Inboxes   the inboxes (added with a Google app password)
+       Leads     a CSV, read in the browser, imported in chunks
+       Message   several versions, so no two inboxes send the same copy
+       Settings  the rules, the do-not-email list, and the activity log
 
    THE APP PASSWORD. It is typed into one field, read once into a local
    variable, handed to the database rule sender_add_inbox (which puts it in the
@@ -22,7 +25,9 @@
    WHY THE SCREEN IS DRAWN IN PIECES. It re-reads every thirty seconds, and it
    is full of forms. Each piece has its own host and is only redrawn when its
    HTML actually changed, and never while somebody is typing in it, so a
-   re-read cannot empty a form under the owner's hands.
+   re-read cannot empty a form under the owner's hands. Every host is always
+   on the page; the tabs only hide the ones that are not theirs, so the same
+   rule holds on a tab nobody is looking at.
 
    The database's own words for an inbox or a lead that is mid-send are written
    here in double quotes or as bare object keys. tests/vocabulary.test.mjs
@@ -48,6 +53,10 @@ function snBlank(){
   return {
     settings: null, inboxes: null, messages: null, leads: null, counts: null,
     today: null, supp: null, events: null,
+    replies: null, sent: null,   /* the Emails tab; [] when the database has no such table yet */
+    tab: 'emails',       /* which tab is showing: see SN_TABS */
+    open: {},            /* the emails opened to read, so a redraw does not shut them */
+    seen: {},            /* replies read in this sitting: id -> when */
     errs: {},            /* what each read said when it failed, by name */
     loaded: false, seq: 0, timer: null,
     navStates: null, navAsked: false,   /* the sidebar badge, before the screen was ever opened */
@@ -96,9 +105,9 @@ async function snCount(fn){
 function snWords(e){
   const raw = coreRawText(e);
   if (/relation .*sender_|could not find the (function|table).*sender_|schema cache/i.test(raw)) {
-    return 'The Sender is not set up in the database yet. Once its tables are there this screen fills itself in.';
+    return 'Outreach is not set up in the database yet. Once its tables are there this screen fills itself in.';
   }
-  if (/permission denied|row-level security/i.test(raw)) return 'Only the owner can use the Sender.';
+  if (/permission denied|row-level security/i.test(raw)) return 'Only the owner can use Outreach.';
   return coreErrText(e);
 }
 
@@ -212,6 +221,8 @@ async function snLoad(nowMs){
   const since = new Date(snDayStartMs(now, tz)).toISOString();
   const statuses = Object.keys(SN_LEAD_WORD);
   const head = () => sb.from('sender_leads').select('id', {count: 'exact', head: true});
+  /* on its own, beside the rest: its table may not exist yet, and that must cost nothing else */
+  const mail = snLoadEmails();
   const got = await Promise.all([
     snRun(() => sb.from('sender_inboxes').select(SN_INBOX_COLS).order('created_at', {ascending: true}).limit(1000)),
     snRun(() => sb.from('sender_messages').select('*').order('created_at', {ascending: true}).limit(200)),
@@ -224,7 +235,10 @@ async function snLoad(nowMs){
     snCount(() => head().gte('bounced_at', since)),
     ...statuses.map(st => snCount(() => head().eq('status', st))),
   ]);
+  const emails = await mail;
   if (seq !== sn.seq) return snOk(null);
+  sn.replies = emails.replies.map(r => (r && !r.seen_at && sn.seen[r.id]) ? Object.assign({}, r, {seen_at: sn.seen[r.id]}) : r);
+  sn.sent = emails.sent;
   const [inb, msg, leads, slots, supp, ev, replies, bounces] = got;
   const part = (r) => r.ok ? (r.data || []) : null;
   sn.settings = s.ok ? (s.data || null) : null;
@@ -239,6 +253,25 @@ async function snLoad(nowMs){
   if (sn.inboxes) sn.navStates = sn.inboxes.map(b => b && b.state);
   sn.loaded = true;
   return snOk(true);
+}
+
+/* The Emails tab: every reply, and every cold email sent, newest first. The
+   replies table and the body of a sent email arrive with a later database
+   change, so a read that fails here is an empty list, never an error: the
+   rest of the screen must not notice. Never throws. {replies, sent} */
+const SN_MAIL_MAX = 200;
+async function snLoadEmails(){
+  const list = (r) => (r && r.ok && Array.isArray(r.data)) ? r.data.filter(Boolean) : [];
+  const sentRead = (cols) => snRun(() => sb.from('sender_slots').select(cols)
+    .eq('status', 'sent').eq('kind', 'cold').order('done_at', {ascending: false}).limit(SN_MAIL_MAX));
+  const [rep, first] = await Promise.all([
+    snRun(() => sb.from('sender_replies').select('id,lead_id,inbox_id,from_email,subject,body,kind,received_at,seen_at')
+      .order('received_at', {ascending: false}).limit(SN_MAIL_MAX)),
+    sentRead('id,inbox_id,to_email,subject,body,done_at'),
+  ]);
+  /* an older database keeps no body: ask again without it, once */
+  const sent = first.ok ? first : await sentRead('id,inbox_id,to_email,subject,done_at');
+  return {replies: list(rep), sent: list(sent)};
 }
 
 /* Today's cold mail, from today's slots. Pure. */
@@ -296,23 +329,23 @@ function snStateLine(){
   const s = sn.settings;
   if (!s) return '';
   if (!s.enabled) return 'Off — nothing is being sent';
-  if (s.rehearsal) return 'Rehearsal — the day is planned as if it were real, but no email leaves';
+  if (s.rehearsal) return 'Rehearsal — planning the day, sending nothing';
   return 'Sending ' + snWindowWords() + ', every day';
 }
 
-/* What stands between the owner and a working Sender, in red. Each line is
+/* What stands between the owner and working outreach, in red. Each line is
    only said once the thing it is about has actually been read. Pure. */
 function snWarnings(){
   const out = [];
-  if (sn.inboxes && !sn.inboxes.length) out.push('No inboxes yet. Nothing can be sent until you add one below.');
+  if (sn.inboxes && !sn.inboxes.length) out.push('No inboxes yet. Add one under Inboxes.');
   if (sn.inboxes && sn.inboxes.length) {
     const stuck = sn.inboxes.filter(b => b && b.state === 'needs_attention').length;
     if (stuck) out.push(stuck + (stuck === 1 ? ' inbox needs you. It has stopped sending until you replace its app password.' : ' inboxes need you. They have stopped sending until you replace their app passwords.'));
   }
-  if (sn.messages && !sn.messages.some(m => m && m.active)) out.push('No active message. Write one below, or switch one on, or there is nothing to send.');
-  if (sn.counts && sn.counts.new === 0) out.push('No leads are waiting. Add a verified list below.');
+  if (sn.messages && !sn.messages.some(m => m && m.active)) out.push('No active message. Write one, or switch one on, under Message.');
+  if (sn.counts && sn.counts.new === 0) out.push('No leads are waiting. Add a verified list under Leads.');
   if (sn.settings && !String(sn.settings.postal_address || '').trim()) {
-    out.push('The postal address is empty. US law (CAN-SPAM) expects a postal address in commercial email. Add it under “The brain’s rules”.');
+    out.push('The postal address is empty. US law (CAN-SPAM) expects one in commercial email. Add it under Settings.');
   }
   return out;
 }
@@ -323,10 +356,12 @@ function snNoteHtml(key){
   return `<p class="sn-note${n.bad ? ' sn-bad' : ''}" role="${n.bad ? 'alert' : 'status'}">${snEsc(n.text)}</p>`;
 }
 
+/* The strip that is always there: the switch, rehearsal, today's three
+   numbers, one line in words. Red lines only when something is missing. */
 function snStatusHtml(){
   if (sn.errs.settings) return `<div class="card sn-pad" role="alert"><b>${snEsc(sn.errs.settings)}</b></div>`;
   if (!sn.loaded) return `<div class="card view-loading" role="status">Looking…</div>`;
-  if (!sn.settings) return `<div class="card sn-pad" role="alert"><b>This account cannot read the Sender. Only the owner can.</b></div>`;
+  if (!sn.settings) return `<div class="card sn-pad" role="alert"><b>This account cannot read Outreach. Only the owner can.</b></div>`;
   const s = sn.settings, t = sn.today || {};
   const on = !!s.enabled;
   const num = (label, v) => `<div class="sn-num"><dt>${snEsc(label)}</dt><dd class="fig">${snEsc(snNum(v))}</dd></div>`;
@@ -337,17 +372,16 @@ function snStatusHtml(){
         <span class="pill ${on ? (s.rehearsal ? 'amber' : 'green') : 'grey'}">${on ? 'On' : 'Off'}</span>
         <p class="sn-line">${snEsc(snStateLine())}</p>
       </div>
+      <dl class="sn-nums" aria-label="Today">
+        ${num('Sent today', t.sent)}${num('Replies', t.replies)}${num('Bounces', t.bounces)}
+      </dl>
       <div class="sn-switches">
         ${on
-          ? `<button type="button" class="btn ghost" onclick="snSetEnabled(false,this)">Turn the Sender off</button>`
-          : `<button type="button" class="btn" onclick="snSetEnabled(true,this)">Turn the Sender on</button>`}
-        <label class="sn-check" for="snRehearsal"><input type="checkbox" id="snRehearsal"${s.rehearsal ? ' checked' : ''} onchange="snSetRehearsal(this.checked,this)"> <span>Rehearsal: plan the day, send nothing</span></label>
+          ? `<button type="button" class="btn ghost" onclick="snSetEnabled(false,this)">Turn off</button>`
+          : `<button type="button" class="btn" onclick="snSetEnabled(true,this)">Turn on</button>`}
+        <label class="sn-check" for="snRehearsal"><input type="checkbox" id="snRehearsal"${s.rehearsal ? ' checked' : ''} onchange="snSetRehearsal(this.checked,this)"> <span>Rehearsal (send nothing)</span></label>
       </div>
     </div>
-    <p class="sn-real">Turning it on sends real email from your inboxes to the leads below. Rehearsal lets you watch a day being planned first, with nothing sent.</p>
-    <dl class="sn-nums" aria-label="Today">
-      ${num('Planned today', t.planned)}${num('Sent', t.sent)}${num('Left', t.left)}${num('Replies', t.replies)}${num('Bounces', t.bounces)}${num('Leads waiting', sn.counts ? sn.counts.new : null)}
-    </dl>
     ${warns.length ? `<ul class="sn-warn" role="alert">${warns.map(w => `<li>${snEsc(w)}</li>`).join('')}</ul>` : ''}
     ${snNoteHtml('status')}
   </div>`;
@@ -356,10 +390,10 @@ function snStatusHtml(){
 /* What the confirm says before the switch goes on. Pure. */
 function snOnQuestion(){
   const s = sn.settings || {};
-  if (s.rehearsal) return 'Turn the Sender on in rehearsal? It plans each day as if it were real, and sends nothing until you switch rehearsal off.';
+  if (s.rehearsal) return 'Turn Outreach on in rehearsal? It plans each day as if it were real, and sends nothing until you switch rehearsal off.';
   const e = snDailyEstimate();
-  if (!e) return 'Turn the Sender on? It sends real email as soon as an inbox is ready and a lead is waiting.';
-  return 'Turn the Sender on? It will send real email: about ' + e.perDay + ' a day from ' + e.inboxes +
+  if (!e) return 'Turn Outreach on? It sends real email as soon as an inbox is ready and a lead is waiting.';
+  return 'Turn Outreach on? It will send real email: about ' + e.perDay + ' a day from ' + e.inboxes +
     (e.inboxes === 1 ? ' inbox' : ' inboxes') + ', ' + snWindowWords() + '.';
 }
 
@@ -368,27 +402,27 @@ async function snSaveSettings(patch){
   const r = await snRun(() => sb.from('sender_settings').update(row).eq('id', 1).select().maybeSingle());
   if (!r.ok) return r;
   /* a rule that lets nothing through answers with no row and no error */
-  if (!r.data) return snErr('Nothing was changed. Only the owner can change the Sender.');
+  if (!r.data) return snErr('Nothing was changed. Only the owner can change Outreach.');
   sn.settings = r.data;
   return r;
 }
 
 function snSetEnabled(on, btn){
   return coreOnce('sn:enabled', async () => {
-    if (!sn.settings) return snErr('The Sender has not been read yet.');
+    if (!sn.settings) return snErr('Outreach has not been read yet.');
     if (on && typeof confirm === 'function' && !confirm(snOnQuestion())) return snErr('Left off.');
     const r = await snSaveSettings({enabled: !!on});
-    snSay('status', r.ok ? (on ? 'The Sender is on.' : 'The Sender is off. Nothing more will be sent.') : r.error, !r.ok);
+    snSay('status', r.ok ? (on ? 'Outreach is on.' : 'Outreach is off. Nothing more will be sent.') : r.error, !r.ok);
     return r;
   }, btn);
 }
 
 function snSetRehearsal(on, box){
   return coreOnce('sn:rehearsal', async () => {
-    if (!sn.settings) return snErr('The Sender has not been read yet.');
+    if (!sn.settings) return snErr('Outreach has not been read yet.');
     /* leaving rehearsal while it is on is the moment real mail starts */
     if (!on && sn.settings.enabled && typeof confirm === 'function' &&
-        !confirm('Switch rehearsal off? The Sender is on, so real email starts going out.')) {
+        !confirm('Switch rehearsal off? Outreach is on, so real email starts going out.')) {
       if (box) box.checked = true;
       return snErr('Left in rehearsal.');
     }
@@ -401,7 +435,6 @@ function snSetRehearsal(on, box){
 
 /* ===================== 2. INBOXES ===================== */
 
-const SN_AGE = [['aged', 'Used for years'], ['dormant', 'Old but not used lately'], ['new', 'New']];
 const SN_GROUPS = ['active', 'reserve', 'resting', 'needs', 'paused'];
 
 /* Which group an inbox is listed under. */
@@ -470,7 +503,7 @@ function snInboxesHtml(){
   if (sn.errs.inboxes) return `<div class="card sn-pad" role="alert"><b>${snEsc(sn.errs.inboxes)}</b></div>`;
   if (sn.inboxes === null) return `<div class="card view-loading" role="status">Looking…</div>`;
   if (!sn.inboxes.length) {
-    return `<div class="card sn-pad"><b>No inboxes yet.</b><p>Add your first Gmail inbox below. You can add as many as you like; the brain keeps some sending and the rest in reserve, and swaps them so none is worked too hard.</p></div>${snNoteHtml('inboxes')}`;
+    return `<div class="card sn-pad"><b>No inboxes yet.</b><p>Add your first Gmail inbox below.</p></div>${snNoteHtml('inboxes')}`;
   }
   const by = {};
   for (const b of sn.inboxes) { if (b) (by[snGroupOf(b)] || (by[snGroupOf(b)] = [])).push(b); }
@@ -478,7 +511,7 @@ function snInboxesHtml(){
     const rows = by[g] || [];
     return `<tbody><tr class="sn-grp"><th colspan="9" scope="colgroup">${snEsc(snGroupTitle(g, rows.length))}</th></tr>${
       rows.length ? rows.map(snInboxRow).join('')
-        : `<tr><td colspan="9" class="sn-quiet">None sending yet. The brain moves inboxes here from the reserve when the Sender is on.</td></tr>`}</tbody>`;
+        : `<tr><td colspan="9" class="sn-quiet">None sending yet.</td></tr>`}</tbody>`;
   }).join('');
   return `<div class="sn-scroll"><table class="sn-tab">
     <thead><tr><th scope="col">Inbox</th><th scope="col">State</th><th scope="col">Cap today</th><th scope="col">Sent today</th><th scope="col">Sent in all</th><th scope="col">Replies</th><th scope="col">Bounces</th><th scope="col">Last error</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
@@ -490,11 +523,11 @@ function snInboxesHtml(){
    there is no value to draw. */
 function snInboxFormHtml(){
   const b = sn.replaceFor && sn.inboxes ? sn.inboxes.find(x => x && String(x.id) === String(sn.replaceFor)) : null;
-  const pass = `<div class="field"><label for="snInPass">App password (the 16 letters from Google)</label><input id="snInPass" name="sn-app-password" type="password" autocomplete="new-password" autocapitalize="off" autocorrect="off" spellcheck="false" aria-describedby="snInHelp"></div>`;
+  const pass = `<div class="field"><label for="snInPass">App password (16 letters, from Google)</label><input id="snInPass" name="sn-app-password" type="password" autocomplete="new-password" autocapitalize="off" autocorrect="off" spellcheck="false" aria-describedby="snInHelp"></div>`;
   const help = `<ol class="sn-help" id="snInHelp">
       <li>In that Google account, switch on 2-Step Verification.</li>
-      <li>Open myaccount.google.com/apppasswords and make an app password (any name).</li>
-      <li>Paste the 16 letters here. It goes straight to the database’s vault and is never shown again.</li>
+      <li>Open myaccount.google.com/apppasswords and make an app password.</li>
+      <li>Paste the 16 letters here. They are never shown again.</li>
     </ol>`;
   if (b) {
     return `<form class="card sn-form" onsubmit="return snAddInbox(event)" autocomplete="off">
@@ -508,20 +541,19 @@ function snInboxFormHtml(){
     ${help}
     <div class="field row2">
       <div><label for="snInEmail">Gmail address</label><input id="snInEmail" type="email" autocomplete="off" placeholder="name@gmail.com"></div>
-      <div><label for="snInName">Name people see (the From name)</label><input id="snInName" type="text" autocomplete="off" maxlength="120"></div>
+      <div><label for="snInName">From name</label><input id="snInName" type="text" autocomplete="off" maxlength="120"></div>
     </div>
     ${pass}
-    <div class="field row2">
-      <div><label for="snInAge">How old is this account?</label><select id="snInAge">${SN_AGE.map(([v, l]) => `<option value="${snEsc(v)}">${snEsc(l)}</option>`).join('')}</select></div>
-      <div><label for="snInMade">When was it made? (optional)</label><input id="snInMade" type="date"></div>
-    </div>
-    <p class="sn-hint">An account used for years can send from day one. An old unused or new account warms up first, by itself, before it sends to a lead. Gmail only for now; other providers are not supported yet.</p>
+    <p class="sn-hint">Gmail only.</p>
     <div class="sn-act"><button type="submit" class="btn" id="snInBtn">Add this inbox</button></div>
   </form>`;
 }
 
 /* Add an inbox, or replace the password of one. The password lives in ONE
-   local variable for the length of this call and nowhere else. */
+   local variable for the length of this call and nowhere else.
+   Nobody is asked how old the account is any more: the engine reads the
+   mailbox and works that out. A new inbox goes in as the cautious middle
+   ('dormant': it warms up first) until the engine has looked. */
 function snAddInbox(ev){
   if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
   coreOnce('sn:addInbox', async () => {
@@ -531,8 +563,8 @@ function snAddInbox(ev){
     const old = sn.replaceFor && sn.inboxes ? sn.inboxes.find(x => x && String(x.id) === String(sn.replaceFor)) : null;
     const email = (old ? String(old.email || '') : snVal('snInEmail')).toLowerCase();
     const args = {p_email: email, p_app_password: '', p_display_name: old ? '' : snVal('snInName'),
-      p_age_class: old ? (old.age_class || 'aged') : (snVal('snInAge') || 'aged'),
-      p_created_on: old ? (old.account_created_on || null) : (snVal('snInMade') || null)};
+      p_age_class: old ? (old.age_class || 'aged') : 'dormant',
+      p_created_on: old ? (old.account_created_on || null) : null};
     if (!email) { pass = ''; return snSay('inboxForm', 'Write the Gmail address first.', true); }
     if (!pass.trim()) { pass = ''; return snSay('inboxForm', 'Paste the 16-letter app password.', true); }
     args.p_app_password = pass;
@@ -541,10 +573,10 @@ function snAddInbox(ev){
     const said = r.ok ? '' : snScrub(r.error, pass);
     args.p_app_password = ''; pass = '';
     if (!r.ok) return snSay('inboxForm', said, true);
-    for (const id of ['snInEmail', 'snInName', 'snInMade']) { const e = snEl(id); if (e) e.value = ''; }
+    for (const id of ['snInEmail', 'snInName']) { const e = snEl(id); if (e) e.value = ''; }
     sn.replaceFor = '';
     snSay('inboxForm', old ? email + ': password replaced.'
-      : email + (args.p_age_class === 'aged' ? ' added. It is in reserve, ready to send.' : ' added. It warms up first, then joins the reserve.'), false);
+      : email + ' added. It is checked first, then starts when it is ready.', false);
     snKick();
     return r;
   }, snEl('snInBtn'));
@@ -563,7 +595,7 @@ function snReplaceClose(){ sn.replaceFor = ''; sn.note.inboxForm = null; snPaint
 function snPause(id, paused, btn){
   return coreOnce('sn:pause:' + id, async () => {
     const r = await snRun(() => sb.rpc('sender_pause_inbox', {p_id: id, p_paused: !!paused}));
-    snSay('inboxes', r.ok ? (paused ? 'Paused. It sends nothing until you resume it.' : 'Resumed. The brain will bring it back in.') : r.error, !r.ok);
+    snSay('inboxes', r.ok ? (paused ? 'Paused. It sends nothing until you resume it.' : 'Resumed.') : r.error, !r.ok);
     if (r.ok) snKick();
     return r;
   }, btn);
@@ -824,10 +856,10 @@ function snImport(btn){
 function snLeadFormHtml(){
   return `<div class="card sn-form">
     <h4>Add leads</h4>
-    <p class="sn-hint">The first row must be the column names. Only an email column is needed; first name, last name, company, job title and website are picked up however they are spelled, and any other column can be used in a message as {{its_name}}.</p>
+    <p class="sn-hint">The first row must be the column names. Only an email column is needed.</p>
     <div class="field"><label for="snCsvFile">Pick a .csv file</label><input id="snCsvFile" type="file" accept=".csv,text/csv,text/plain" onchange="snCsvFile(this)"></div>
     <div class="field"><label for="snCsvText">or paste the list here</label><textarea id="snCsvText" rows="5" spellcheck="false" placeholder="email,first name,company"></textarea></div>
-    <div class="field"><label for="snBatch">Name for this list (so you can tell lists apart later)</label><input id="snBatch" type="text" maxlength="120" autocomplete="off"></div>
+    <div class="field"><label for="snBatch">Name for this list</label><input id="snBatch" type="text" maxlength="120" autocomplete="off"></div>
     <div class="sn-act"><button type="button" class="btn ghost" onclick="snCsvPaste()">Check the pasted list</button></div>
   </div>`;
 }
@@ -846,18 +878,18 @@ function snLeadRow(l){
 }
 
 function snLeadsHtml(){
-  const verify = `<p class="sn-verify"><b>Upload verified lists only.</b> This screen does not check that an address exists. Run every list through an email verifier first: bounces are what get inboxes banned. Each lead gets one email; there are no follow-ups and no open or click tracking, on purpose.</p>`;
+  const verify = `<p class="sn-verify"><b>Upload verified lists only.</b> Addresses are not checked here, and bounces get inboxes banned.</p>`;
   if (sn.errs.leads) return verify + `<div class="card sn-pad" role="alert"><b>${snEsc(sn.errs.leads)}</b></div>`;
   if (sn.leads === null) return verify + `<div class="card view-loading" role="status">Looking…</div>`;
   const counts = sn.counts || {};
-  const chips = `<dl class="sn-nums" aria-label="Leads by status">${Object.keys(SN_LEAD_WORD).map(k =>
+  const chips = `<dl class="sn-nums sn-leadnums" aria-label="Leads by status">${Object.keys(SN_LEAD_WORD).map(k =>
     `<div class="sn-num"><dt>${snEsc(SN_LEAD_WORD[k])}</dt><dd class="fig">${snEsc(snNum(counts[k]))}</dd></div>`).join('')}</dl>`;
   const table = sn.leads.length
     ? `<div class="sn-scroll"><table class="sn-tab"><caption>The latest ${sn.leads.length} added</caption>
         <thead><tr><th scope="col">Email</th><th scope="col">Name</th><th scope="col">Company</th><th scope="col">Status</th><th scope="col">List</th><th scope="col">Added</th></tr></thead>
         <tbody>${sn.leads.map(snLeadRow).join('')}</tbody></table></div>
        <div class="sn-act"><button type="button" class="btn ghost" onclick="snClearUnsent(this)">Remove unsent leads</button></div>`
-    : `<div class="card sn-pad"><b>No leads yet.</b><p>Add a verified list below.</p></div>`;
+    : `<div class="card sn-pad"><b>No leads yet.</b></div>`;
   return verify + chips + table + snNoteHtml('leads');
 }
 
@@ -890,9 +922,8 @@ function snSuppHtml(){
   const form = `<form class="sn-inline" onsubmit="return snSuppAdd(event)">
       <label for="snSuppIn">Never email this address or domain</label>
       <div class="sn-inline-row"><input id="snSuppIn" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="200" placeholder="name@company.com or @company.com">
-      <button type="submit" class="btn ghost" id="snSuppBtn">Add to the do-not-email list</button></div>
-    </form>
-    <p class="sn-hint">Every new list is checked against this on upload, and anybody who replies asking to stop is added here by the brain.</p>`;
+      <button type="submit" class="btn ghost" id="snSuppBtn">Add</button></div>
+    </form>`;
   if (sn.errs.supp) return form + `<div class="card sn-pad" role="alert"><b>${snEsc(sn.errs.supp)}</b></div>`;
   if (sn.supp === null) return form + `<div class="card view-loading" role="status">Looking…</div>`;
   const list = sn.supp.length
@@ -1019,7 +1050,7 @@ function snMsgPreviewHtml(){
   if (sn.msgEdit === null) return '';
   const d = snMsgDraft();
   if (!d.subject.trim() && !d.body.trim()) {
-    return `<div class="card sn-pad sn-preview"><b>Preview</b><p class="sn-quiet">Start writing and one version of the email appears here.</p></div>`;
+    return `<div class="card sn-pad sn-preview"><b>Preview</b><p class="sn-quiet">Start writing to see it.</p></div>`;
   }
   const p = snPreview(d.subject, d.body, sn.seed);
   const warns = snMsgWarnings(d.subject, d.body);
@@ -1029,9 +1060,9 @@ function snMsgPreviewHtml(){
     ? `<p class="sn-bad" role="status">A lead like this one would be skipped: ${snEsc(p.skip)}.</p>`
     : `<p class="sn-prev-sub"><span class="sn-sub">Subject</span>${snEsc(p.subject)}</p><pre class="sn-prev-body">${snEsc(p.body)}${foot ? '\n\n' + snEsc(foot) : ''}</pre>`;
   return `<div class="card sn-pad sn-preview">
-    <div class="sn-prev-head"><b>Preview</b><span class="sn-sub">written to a made-up lead: ${snEsc(lead.first_name + ' ' + lead.last_name + ', ' + lead.title + ' at ' + lead.company)}</span>
+    <div class="sn-prev-head"><b>Preview</b><span class="sn-sub">to a made-up lead: ${snEsc(lead.first_name + ' ' + lead.last_name + ', ' + lead.company)}</span>
       ${p.plain ? '' : `<button type="button" class="btn ghost sn-sm" onclick="snPreviewAgain()">Show another version</button>`}</div>
-    ${p.plain ? `<p class="sn-hint">The brain’s file is not loaded, so this is the text as written: the {choices} and {{names}} are not filled in here.</p>` : ''}
+    ${p.plain ? `<p class="sn-hint">Shown as written: the {choices} and {{names}} are not filled in here.</p>` : ''}
     ${mail}
     ${warns.length ? `<ul class="sn-soft" aria-label="Things to look at">${warns.map(w => `<li>${snEsc(w)}</li>`).join('')}</ul>` : ''}
   </div>`;
@@ -1044,7 +1075,7 @@ function snMsgsHtml(){
   if (sn.messages === null) return `<div class="card view-loading" role="status">Looking…</div>`;
   const add = sn.msgEdit === null ? `<div class="sn-act"><button type="button" class="btn" onclick="snMsgOpen('')">Write a new message</button></div>` : '';
   if (!sn.messages.length) {
-    return `<div class="card sn-pad"><b>No messages yet.</b><p>Write two or three versions of the same email. The brain picks one at random for each lead, so your inboxes do not all send identical copy.</p></div>${add}${snNoteHtml('messages')}`;
+    return `<div class="card sn-pad"><b>No messages yet.</b><p>Write two or three versions of the same email; each lead gets one of them.</p></div>${add}${snNoteHtml('messages')}`;
   }
   const rows = sn.messages.map(m => {
     const id = snAttr(m.id);
@@ -1071,9 +1102,9 @@ function snMsgFormHtml(){
     <div class="field"><label for="snMsgSubject">Subject</label><input id="snMsgSubject" type="text" maxlength="200" autocomplete="off" value="${snEsc(v.subject)}" oninput="snMsgTyped()"></div>
     <div class="field"><label for="snMsgBody">Body (plain text)</label><textarea id="snMsgBody" rows="10" maxlength="5000" aria-describedby="snMsgHelp" oninput="snMsgTyped()">${snEsc(v.body)}</textarea></div>
     <div id="snMsgHelp" class="sn-hint">
-      <p>Write <span class="fig">{{first_name|there}}</span> for the lead’s first name, or “there” when the list has none. The same works for <span class="fig">{{last_name}}</span>, <span class="fig">{{company}}</span>, <span class="fig">{{title}}</span>, <span class="fig">{{website}}</span> and any extra column in your list.</p>
-      <p>Write <span class="fig">{Hi|Hello|Hey}</span> to let the brain pick one each time, so no two emails are word for word the same.</p>
-      <p>The opt-out line and postal address are added under every email for you. Nothing else is added: no links, no images, no tracking. One email per lead; follow-ups are not part of this version.</p>
+      <p><span class="fig">{{first_name|there}}</span> is the lead’s first name, or “there” when there is none. Also <span class="fig">{{last_name}}</span>, <span class="fig">{{company}}</span>, <span class="fig">{{title}}</span>, <span class="fig">{{website}}</span> and any extra column in your list.</p>
+      <p><span class="fig">{Hi|Hello|Hey}</span> picks one each time.</p>
+      <p>The opt-out line and postal address are added for you.</p>
     </div>
     <label class="sn-check" for="snMsgOn"><input type="checkbox" id="snMsgOn"${v.active ? ' checked' : ''}> <span>Use this message when sending</span></label>
     <div class="sn-act"><button type="submit" class="btn" id="snMsgBtn">${m ? 'Save the changes' : 'Save this message'}</button><button type="button" class="btn ghost" onclick="snMsgClose()">Cancel</button></div>
@@ -1151,7 +1182,7 @@ function snMsgDelete(id, btn){
   }, btn);
 }
 
-/* ===================== 5. THE BRAIN'S RULES ===================== */
+/* ===================== 5. RULES ===================== */
 
 /* [column, label, lowest, highest, what it means]. The ranges are the
    database's own checks, so the form refuses what the database would. */
@@ -1163,7 +1194,7 @@ const SN_RULES = [
   ['new_start', 'Start number: new', 1, 20, 'Emails a day a new account starts on once it has warmed up.'],
   ['ceiling', 'Ceiling', 1, 20, 'The most any inbox sends in a day. 20 is the hard limit for free Gmail here; 15 is the safe default.'],
   ['grow_every_days', 'Grow every (days)', 1, 60, 'Past 10 a day, an inbox earns one more email a day only this often.'],
-  ['work_days', 'Work days', 1, 60, 'Days in a row an inbox sends before the brain rests it.'],
+  ['work_days', 'Work days', 1, 60, 'Days in a row an inbox sends before it is rested.'],
   ['rest_days', 'Rest days', 1, 60, 'Days it rests before it goes back to the reserve.'],
 ];
 
@@ -1227,42 +1258,160 @@ function snRulesSave(ev){
     for (const [k] of SN_RULES) patch[k] = Number(f[k]);
     const r = await snSaveSettings(patch);
     if (r.ok) sn.rulesDirty = false;
-    snSay('rules', r.ok ? 'Rules saved. The brain uses them from its next day.' : r.error, !r.ok);
+    snSay('rules', r.ok ? 'Rules saved. They apply from the next day.' : r.error, !r.ok);
     return r;
   }, snEl('snRulesBtn'));
   return false;
 }
 
-/* ===================== 6. THE DIARY ===================== */
+/* ===================== 6. ACTIVITY (the diary the brain keeps) ===================== */
 
 function snDiaryHtml(){
   if (sn.errs.events) return `<div class="card sn-pad" role="alert"><b>${snEsc(sn.errs.events)}</b></div>`;
   if (sn.events === null) return `<div class="card view-loading" role="status">Looking…</div>`;
-  if (!sn.events.length) return `<div class="card sn-pad"><b>Nothing written yet.</b><p>Every decision the brain makes is written here in plain English: an inbox rested, a cap raised, a password refused.</p></div>`;
+  if (!sn.events.length) return `<p class="sn-quiet">Nothing yet.</p>`;
   const tz = snTz();
   return `<ul class="sn-diary">${sn.events.map(e => `<li><span class="sn-when fig">${snEsc(snWhen(e && e.at, tz))}</span><span class="sn-what">${snEsc((e && e.detail) || String((e && e.kind) || '').replace(/_/g, ' '))}</span></li>`).join('')}</ul>
-    <p class="sn-hint">The latest ${sn.events.length}, newest first. Times are ${snEsc(snTzName(tz))} time.</p>`;
+    <p class="sn-hint">Times are ${snEsc(snTzName(tz))} time.</p>`;
+}
+
+/* ===================== 7. EMAILS: every reply, everything sent ===================== */
+
+/* The address of one of the inboxes already read, or '' (it may be gone). */
+function snInboxMail(id){
+  const b = (sn.inboxes || []).find(x => x && String(x.id) === String(id));
+  return b ? String(b.email || '') : '';
+}
+/* How many replies nobody has opened yet. */
+function snUnseen(){ return (sn.replies || []).filter(r => r && !r.seen_at).length; }
+
+/* One email in a list. With a body it opens and shuts (a real <details>, so
+   the keyboard works it); without one it is a plain line. `key` is what
+   sn.open remembers it by, so a redraw leaves an open email open. */
+function snMailRow(key, top, subject, meta, body, fresh){
+  const line = `<span class="sn-mailwho">${top}</span><span class="sn-mailsub">${snEsc(subject || '(no subject)')}</span><span class="sn-mailmeta fig">${snEsc(meta)}</span>`;
+  if (body == null) return `<li class="sn-mailrow"><div class="sn-mailline">${line}</div></li>`;
+  return `<li class="sn-mailrow${fresh ? ' sn-unseen' : ''}"><details${sn.open[key] ? ' open' : ''} ontoggle="snMailToggle(${snAttr(key)},this.open)">
+    <summary class="sn-mailline" id="${snEsc('snMail-' + key)}">${line}</summary>
+    <pre class="sn-prev-body">${snEsc(body || '(no text)')}</pre></details></li>`;
+}
+
+function snRepliesHtml(){
+  if (sn.replies === null) return `<div class="card view-loading" role="status">Looking…</div>`;
+  if (!sn.replies.length) return `<p class="sn-quiet">No replies yet.</p>`;
+  const tz = snTz();
+  return `<ul class="sn-mails">${sn.replies.map(r => {
+    const fresh = !r.seen_at, inbox = snInboxMail(r.inbox_id);
+    const top = (fresh ? '<span class="pill red">New</span> ' : '') + `<b class="sn-mail">${snEsc(r.from_email)}</b>` +
+      (r.kind === 'optout' ? ' <span class="pill grey">Asked to stop</span>' : '');
+    return snMailRow('r:' + r.id, top, r.subject, snWhen(r.received_at, tz) + (inbox ? ' · to ' + inbox : ''), String(r.body || ''), fresh);
+  }).join('')}</ul>${sn.replies.length >= SN_MAIL_MAX ? `<p class="sn-hint">Showing the latest ${SN_MAIL_MAX}.</p>` : ''}`;
+}
+
+function snSentHtml(){
+  if (sn.sent === null) return `<div class="card view-loading" role="status">Looking…</div>`;
+  if (!sn.sent.length) return `<p class="sn-quiet">Nothing sent yet.</p>`;
+  const tz = snTz();
+  return `<ul class="sn-mails">${sn.sent.map(m => {
+    const inbox = snInboxMail(m.inbox_id);
+    /* an email sent before bodies were kept has none: the subject line is all there is */
+    const body = (m.body == null || m.body === '') ? null : String(m.body);
+    return snMailRow('s:' + m.id, `<b class="sn-mail">${snEsc(m.to_email)}</b>`, m.subject,
+      snWhen(m.done_at, tz) + (inbox ? ' · from ' + inbox : ''), body, false);
+  }).join('')}</ul>${sn.sent.length >= SN_MAIL_MAX ? `<p class="sn-hint">Showing the latest ${SN_MAIL_MAX}.</p>` : ''}`;
+}
+
+/* An email was opened or shut. Opening a reply is reading it. */
+function snMailToggle(key, open){
+  const k = String(key || '');
+  if (!open) { delete sn.open[k]; return Promise.resolve(snOk(null)); }
+  sn.open[k] = true;
+  return k.slice(0, 2) === 'r:' ? snMarkSeen(k.slice(2)) : Promise.resolve(snOk(null));
+}
+
+/* Mark one reply read. It is read on the screen at once; if the database
+   refuses, it stays read for this sitting and is not asked again. */
+async function snMarkSeen(id){
+  const r = (sn.replies || []).find(x => x && String(x.id) === String(id));
+  if (!r || r.seen_at) return snOk(null);
+  const at = new Date().toISOString();
+  sn.seen[r.id] = at;
+  sn.replies = sn.replies.map(x => x === r ? Object.assign({}, r, {seen_at: at}) : x);
+  snPaintOne('snRepliesHost', true);
+  snPaintOne('snTabsHost', true);
+  return snRun(() => sb.from('sender_replies').update({seen_at: at}).eq('id', r.id));
+}
+
+/* ===================== THE TABS ===================== */
+
+/* One section shows at a time. Every section's hosts stay on the page; the
+   tabs only hide the panes that are not theirs. */
+const SN_TABS = [['emails', 'Emails'], ['inboxes', 'Inboxes'], ['leads', 'Leads'], ['message', 'Message'], ['settings', 'Settings']];
+function snTabOf(t){ return SN_TABS.some(x => x[0] === t) ? t : 'emails'; }
+
+function snTabsHtml(){
+  const on = snTabOf(sn.tab);
+  const fresh = snUnseen();
+  const stuck = (sn.inboxes || []).filter(b => b && b.state === 'needs_attention').length;
+  const count = {emails: fresh ? fresh + ' new' : '', inboxes: stuck ? stuck + (stuck === 1 ? ' needs you' : ' need you') : ''};
+  return `<div class="sn-tabs" role="tablist" aria-label="Outreach">${SN_TABS.map(([k, label]) =>
+    `<button type="button" class="sn-tabbtn${on === k ? ' on' : ''}" role="tab" id="snTab-${k}" aria-selected="${on === k ? 'true' : 'false'}" aria-controls="snPane-${k}" tabindex="${on === k ? '0' : '-1'}" onclick="snSetTab('${k}')" onkeydown="snTabKey(event)">${snEsc(label)}${
+      count[k] ? ` <span class="sn-tabcount">${snEsc(count[k])}</span>` : ''}</button>`).join('')}</div>`;
+}
+
+/* Show one tab. The choice lives in sn.tab, so a re-read leaves it alone. */
+function snSetTab(t){
+  sn.tab = snTabOf(t);
+  for (const [k] of SN_TABS) { const p = snEl('snPane-' + k); if (p) p.hidden = k !== sn.tab; }
+  snPaintOne('snTabsHost', true);
+  const b = snEl('snTab-' + sn.tab);
+  if (b && typeof b.focus === 'function') { try { b.focus(); } catch (e) {} }
+  return sn.tab;
+}
+
+/* Left and right arrows, Home and End move along the tabs. */
+function snTabKey(ev){
+  const key = ev && ev.key;
+  const i = SN_TABS.findIndex(x => x[0] === snTabOf(sn.tab));
+  const to = key === 'ArrowRight' ? (i + 1) % SN_TABS.length
+    : key === 'ArrowLeft' ? (i + SN_TABS.length - 1) % SN_TABS.length
+    : key === 'Home' ? 0 : key === 'End' ? SN_TABS.length - 1 : -1;
+  if (to < 0) return;
+  if (typeof ev.preventDefault === 'function') ev.preventDefault();
+  snSetTab(SN_TABS[to][0]);
 }
 
 /* ===================== DRAWING AND KEEPING IT LIVE ===================== */
 
-/* Every host on the screen and the function that fills it, top to bottom. */
+/* Every host on the screen and the function that fills it. */
 const SN_HOSTS = [
   ['snStatusHost', snStatusHtml],
+  ['snTabsHost', snTabsHtml],
+  ['snRepliesHost', snRepliesHtml],
+  ['snSentHost', snSentHtml],
   ['snInboxHost', snInboxesHtml],
   ['snInboxFormHost', snInboxFormHtml],
   ['snInboxNoteHost', () => snNoteHtml('inboxForm')],
   ['snLeadHost', snLeadsHtml],
   ['snLeadFormHost', snLeadFormHtml],
   ['snCsvHost', snCsvHtml],
-  ['snSuppHost', snSuppHtml],
   ['snMsgHost', snMsgsHtml],
   ['snMsgFormHost', snMsgFormHtml],
   ['snMsgPreviewHost', snMsgPreviewHtml],
   ['snRulesHost', snRulesHtml],
   ['snRulesNoteHost', () => snNoteHtml('rules')],
+  ['snSuppHost', snSuppHtml],
   ['snDiaryHost', snDiaryHtml],
 ];
+
+/* Which hosts sit under which tab, top to bottom. A string is a heading. */
+const SN_PANES = {
+  emails: ['Replies', 'snRepliesHost', 'Sent', 'snSentHost'],
+  inboxes: ['snInboxHost', 'snInboxFormHost', 'snInboxNoteHost'],
+  leads: ['snLeadHost', 'snLeadFormHost', 'snCsvHost'],
+  message: ['snMsgHost', 'snMsgFormHost', 'snMsgPreviewHost'],
+  settings: ['Rules', 'snRulesHost', 'snRulesNoteHost', 'Do-not-email list', 'snSuppHost', 'Activity', 'snDiaryHost'],
+};
 
 /* Is somebody typing inside this host right now? */
 function snTypingIn(host){
@@ -1282,8 +1431,15 @@ function snPaintOne(id, byHand){
   if (sn.painted[id] === html) return;
   /* a re-read never redraws under somebody's typing; a button they pressed may */
   if (!byHand && id !== 'snMsgPreviewHost' && (snTypingIn(host) || (id === 'snRulesHost' && sn.rulesDirty))) return;
+  /* a tab or an email the keyboard was on keeps the keyboard after the redraw */
+  let keep = '';
+  try {
+    const a = typeof document !== 'undefined' ? document.activeElement : null;
+    if (a && a.id && typeof host.contains === 'function' && host.contains(a)) keep = String(a.id);
+  } catch (e) { keep = ''; }
   host.innerHTML = html;
   sn.painted[id] = html;
+  if (keep) { const e = snEl(keep); if (e && typeof e.focus === 'function') { try { e.focus(); } catch (x) {} } }
 }
 
 /* byHand: the owner pressed something, so what they see must change now. */
@@ -1303,7 +1459,9 @@ function snKick(){
 }
 
 /* index.html mounts this. It hands back every host already filled in with
-   what is known, so the screen draws at once; snOnRender then reads. */
+   what is known, so the screen draws at once; snOnRender then reads. The
+   status strip and the tabs are always there; under them, every pane is on
+   the page and all but the chosen one are hidden. */
 function viewSender(){
   const draw = (id) => {
     const pair = SN_HOSTS.find(h => h[0] === id);
@@ -1312,22 +1470,19 @@ function viewSender(){
     sn.painted[id] = html;
     return `<div id="${id}">${html}</div>`;
   };
-  const head = (title, sub) => `<div class="section-head"><h3>${snEsc(title)}</h3>${sub ? `<span class="sn-sub">${snEsc(sub)}</span>` : ''}</div>`;
+  const on = snTabOf(sn.tab);
   sn.rulesDirty = false;
   return `<div class="sn">
     ${draw('snStatusHost')}
-    ${head('Inboxes')}${draw('snInboxHost')}${draw('snInboxFormHost')}${draw('snInboxNoteHost')}
-    ${head('Leads')}${draw('snLeadHost')}${draw('snLeadFormHost')}${draw('snCsvHost')}
-    ${head('Do-not-email list')}${draw('snSuppHost')}
-    ${head('Messages')}${draw('snMsgHost')}${draw('snMsgFormHost')}${draw('snMsgPreviewHost')}
-    ${head('The brain’s rules', 'How carefully it sends')}${draw('snRulesHost')}${draw('snRulesNoteHost')}
-    ${head('Diary', 'What the brain did, in its own words')}${draw('snDiaryHost')}
+    ${draw('snTabsHost')}
+    ${SN_TABS.map(([k]) => `<div class="sn-pane" id="snPane-${k}" role="tabpanel" aria-labelledby="snTab-${k}"${on === k ? '' : ' hidden'}>${
+      SN_PANES[k].map(x => /^sn[A-Z]\w*Host$/.test(x) ? draw(x) : `<div class="section-head"><h3>${snEsc(x)}</h3></div>`).join('')}</div>`).join('')}
   </div>`;
 }
 
 /* While the screen is open it re-reads every thirty seconds. It stops the
    moment the owner goes somewhere else: a timer left running behind another
-   screen is sixteen requests every thirty seconds for nothing. */
+   screen is some twenty requests every thirty seconds for nothing. */
 function snOnRender(v){
   if (sn.timer) { clearInterval(sn.timer); sn.timer = null; }
   if (v !== 'sender') {

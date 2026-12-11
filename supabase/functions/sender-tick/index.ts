@@ -34,9 +34,14 @@ const sb = createClient(SUPABASE_URL, SERVICE_KEY, { auth: { persistSession: fal
 const BUDGET_MS = 50_000;        // stop starting new work after this; the next tick carries on
 const SEND_PARALLEL = 4;
 const SMTP_TIMEOUT_MS = 25_000;
-const IMAP_TIMEOUT_MS = 15_000;
+const IMAP_TIMEOUT_MS = 20_000;
 const READ_PER_TICK = 3;         // inboxes read per tick
-const READ_EVERY_MIN = 20;       // an inbox is read at most this often
+const READ_EVERY_MIN = 5;        // an inbox is read at most this often
+const READ_ROOM_MS = IMAP_TIMEOUT_MS + 8_000;   // a read (or a second try at connecting) only starts with this much time left
+const READ_FAILS_SHOWN = 3;      // the owner is only told an inbox cannot be read after this many failed reads in a row
+const READ_ERROR = "Could not read the inbox";
+const REPLIES_KEPT = 5;          // replies whose words are stored, per read
+const REPLY_MAX_BYTES = 64 * 1024;
 const POOL = ["warming", "ready", "active", "resting"];
 
 type Row = Record<string, any>;
@@ -185,6 +190,12 @@ async function inboxTrouble(b: Row, verdict: string, settings: Row, today: strin
   Object.assign(b, patch);
 }
 
+/** Keep the words of a cold email that went out, so the owner can read it later. Never fails a send. */
+async function keepSent(slotId: unknown, text: string) {
+  try { await sb.from("sender_slots").update({ body: text.replace(/\u0000/g, "").slice(0, 8000) }).eq("id", slotId); }
+  catch (_) { /* the email is sent either way */ }
+}
+
 async function sendOne(claim: Row, ctx: { inboxes: Row[]; settings: Row; messages: Row[]; today: string; dry: boolean }, out: Row) {
   const b = ctx.inboxes.find((x) => x.id === claim.inbox_id);
   const unsent = (verdict: string, error: string) => sb.rpc("sender_mark_unsent", { p_slot: claim.slot_id, p_verdict: verdict, p_error: error });
@@ -226,7 +237,7 @@ async function sendOne(claim: Row, ctx: { inboxes: Row[]; settings: Row; message
     const from = b.display_name ? { name: b.display_name, address: b.email } : b.email;
     const info: any = await withTimeout(transport(b.email, pass).sendMail({ from, to, subject, text, headers }), SMTP_TIMEOUT_MS, "Gmail");
     await sb.rpc("sender_mark_sent", { p_slot: claim.slot_id, p_to: to, p_subject: subject, p_smtp_id: String(info?.messageId ?? ""), p_message: messageId });
-    if (claim.kind === "cold") out.sent++; else out.warm++;
+    if (claim.kind === "cold") { out.sent++; await keepSent(claim.slot_id, text); } else out.warm++;
   } catch (e) {
     const verdict = snbSmtpVerdict(e);
     const msg = scrub(e, pass);
@@ -250,6 +261,87 @@ const headerOf = (raw: string, name: string) => {
   const m = (cut < 0 ? raw : raw.slice(0, cut)).match(new RegExp("^" + name + ":\\s*(.*)$", "im"));
   return m ? m[1].trim() : "";
 };
+
+const refusedPassword = (msg: string) => /AUTHENTICATIONFAILED|Invalid credentials|Application-specific password/i.test(msg);
+
+/** Open the mailbox. A slow or dropped connection is tried once more, if the tick still has time for it. */
+async function openImap(email: string, pass: string, left: () => number): Promise<any> {
+  for (let attempt = 1; ; attempt++) {
+    const client: any = new ImapFlow({ host: "imap.gmail.com", port: 993, secure: true, auth: { user: email, pass }, logger: false,
+      socketTimeout: IMAP_TIMEOUT_MS, greetingTimeout: 10_000 });
+    client.on("error", () => { /* a dropped connection shows up as a failed command; it must not crash the tick */ });
+    try {
+      await withTimeout(client.connect(), IMAP_TIMEOUT_MS, "Gmail (reading)");
+      return client;
+    } catch (e) {
+      try { client.close(); } catch (_) { /* already closed */ }
+      // a refused password is not retried: asking twice only locks the account sooner
+      if (attempt >= 2 || refusedPassword(scrub(e, pass)) || left() < READ_ROOM_MS) throw e;
+    }
+  }
+}
+
+/** The first part of a message with this type ("text/plain"), attachments left out. */
+function partOf(node: any, type: string): any {
+  if (!node) return null;
+  if (!node.childNodes) return String(node.type ?? "").toLowerCase() === type && node.disposition !== "attachment" ? node : null;
+  for (const c of node.childNodes) { const hit = partOf(c, type); if (hit) return hit; }
+  return null;
+}
+
+/** HTML as plain text, roughly: no styles, no tags, the common entities put back. */
+function plainOf(html: string): string {
+  return html.replace(/<(style|script|head)\b[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<br\s*\/?>|<\/(p|div|tr|li|h\d)>/gi, "\n").replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ").replace(/&lt;/gi, "<").replace(/&gt;/gi, ">").replace(/&quot;/gi, '"').replace(/&#0?39;/g, "'").replace(/&amp;/gi, "&")
+    .replace(/[ \t]+/g, " ").replace(/\s*\n\s*\n\s*/g, "\n\n").trim();
+}
+
+/** One part of one message as text. imapflow undoes base64 / quoted-printable and turns the text into UTF-8. */
+async function partText(client: any, uid: number, part: string): Promise<string> {
+  const d = await client.download(String(uid), part, { uid: true, maxBytes: REPLY_MAX_BYTES });
+  if (!d?.content) return "";
+  const dec = new TextDecoder();
+  let text = "", size = 0;
+  for await (const chunk of d.content) {
+    if (typeof chunk === "string") { text += chunk; size += chunk.length; }
+    else { text += dec.decode(chunk, { stream: true }); size += chunk.length; }
+    if (size >= REPLY_MAX_BYTES) break;
+  }
+  return text + dec.decode();
+}
+
+/** The words of a reply: its plain-text part, or its HTML part without the tags, or (failing both) the rough text. */
+async function replyText(client: any, uid: number, rough: string): Promise<string> {
+  try {
+    const m = await client.fetchOne(String(uid), { bodyStructure: true }, { uid: true });
+    const plain = partOf(m?.bodyStructure, "text/plain");
+    const html = plain ? null : partOf(m?.bodyStructure, "text/html");
+    const hit = plain ?? html;
+    if (hit) {
+      // a message that is one single part has no part id; imapflow reads it when asked for part "1"
+      const t = await partText(client, uid, hit.part || "1");
+      const clean = (html ? plainOf(t) : t).trim();
+      if (clean) return clean;
+    }
+  } catch (_) { /* fall back to the rough text */ }
+  return rough;
+}
+
+/** Store what a lead wrote, so the owner can read it in the hub. A side task: it never fails a read. */
+async function keepReply(client: any, b: Row, r: { uid: number; from: string; subject: string; kind: string; rough: string }, left: () => number) {
+  const clean = (t: string) => t.replace(/\u0000/g, "");
+  try {
+    let text = r.rough;
+    // only fetch the real text while there is time; replyText itself never throws, the timeout can
+    if (left() > 6_000) { try { text = await withTimeout(replyText(client, r.uid, r.rough), 8_000, "Reading the reply"); } catch (_) { /* rough text */ } }
+    const { data: lead } = await sb.from("sender_leads").select("id").eq("email", r.from).maybeSingle();
+    await sb.from("sender_replies").insert({
+      lead_id: lead?.id ?? null, inbox_id: b.id, from_email: clean(r.from).slice(0, 200),
+      subject: clean(r.subject).slice(0, 300), body: clean(text).trim().slice(0, 8000), kind: r.kind,
+    });   // an insert error comes back as { error } and is ignored
+  } catch (_) { /* the reply is still counted and the lead still marked */ }
+}
 
 const ymd = (d: unknown) => { const t = new Date(d as any); return isNaN(t.getTime()) ? "" : t.toISOString().slice(0, 10); };
 
@@ -298,7 +390,84 @@ async function judgeAge(client: any, b: Row, ctx: { settings: Row; today: string
   }
 }
 
-async function readOne(b: Row, ctx: { inboxes: Row[]; dry: boolean; settings: Row; today: string }, out: Row) {
+/** New mail in INBOX: warm notes, bounces, replies, opt-outs. Returning normally means the read worked. */
+async function readInbox(client: any, b: Row, ctx: { inboxes: Row[]; dry: boolean; left: () => number }, out: Row, patch: Row, pass: string) {
+  const mine = new Set(ctx.inboxes.map((x) => x.email));
+  const lock = await client.getMailboxLock("INBOX");
+  try {
+    const uidNext = Number(client.mailbox?.uidNext ?? 1);
+    const seen = Number(b.imap_uid_seen ?? 0);
+    // First read of an inbox: start from now, never work through years of old mail.
+    if (!seen) { patch.imap_uid_seen = Math.max(0, uidNext - 1); return; }
+    if (uidNext - 1 <= seen) return;
+
+    // Gmail answers one command at a time, and a fetch is not over until its loop is: asking for anything
+    // else inside the loop (or leaving it early) hangs the connection. So: first only the numbers of the
+    // new messages, then the oldest 50 of them in full, and every other command after the loop.
+    const fresh: number[] = [];
+    for await (const m of client.fetch(`${seen + 1}:*`, { uid: true }, { uid: true })) {
+      const u = Number(m.uid);
+      if (u > seen) fresh.push(u);   // "n:*" always answers with the newest message, even an old one
+    }
+    const batch = fresh.sort((x, y) => x - y).slice(0, 50);
+    if (!batch.length) return;
+
+    let top = seen;
+    const warm: number[] = [];
+    const replies: { to: string; subject: string; ref: string }[] = [];
+    const kept: { uid: number; from: string; subject: string; kind: string; rough: string }[] = [];
+    for await (const m of client.fetch(batch, { uid: true, envelope: true, source: { maxLength: 24_000 } }, { uid: true })) {
+      top = Math.max(top, Number(m.uid));
+      const raw = m.source ? new TextDecoder().decode(m.source) : "";
+      const from = (m.envelope?.from?.[0]?.address ?? "").toLowerCase();
+      const subject = String(m.envelope?.subject ?? "");
+      // warm mail from one of our own inboxes: read it, star it (after the loop), answer about half
+      if (headerOf(raw, "X-Aviance-Warm") || mine.has(from)) {
+        warm.push(Number(m.uid));
+        if (mine.has(from) && !/^re:/i.test(subject) && rand() < 0.5) replies.push({ to: from, subject, ref: String(m.envelope?.messageId ?? "") });
+        continue;
+      }
+      const kind = snbClassifyReply({ from, subject, text: bodyOf(raw), headers: raw.slice(0, 4000) });
+      if (kind === "bounce") {
+        // the address that failed is in the notice; try each address in it that is not ours
+        const found = new Set((bodyOf(raw).match(/[A-Z0-9._%+'-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)+/gi) ?? []).map((a) => a.toLowerCase()));
+        for (const a of found) {
+          if (mine.has(a) || /mailer-daemon|postmaster|googlemail\.com$/.test(a)) continue;
+          const r = await sb.rpc("sender_mark_inbound", { p_inbox: b.id, p_email: a, p_kind: "bounce" });
+          if (r.data === true) { out.bounces++; break; }
+        }
+      } else if (kind === "reply" || kind === "optout") {
+        const r = await sb.rpc("sender_mark_inbound", { p_inbox: b.id, p_email: addrOf(from), p_kind: kind });
+        if (r.data === true) {
+          if (kind === "optout") out.optouts++; else out.replies++;
+          // one of our leads wrote: remember which message, its words are fetched after the loop
+          if (kept.length < REPLIES_KEPT) kept.push({ uid: Number(m.uid), from: addrOf(from), subject, kind, rough: bodyOf(raw) });
+        }
+      }
+    }
+    patch.imap_uid_seen = top;
+
+    // the loop is over: now the mailbox may be asked for more
+    if (warm.length) {
+      try { await client.messageFlagsAdd(warm, ["\\Seen", "\\Flagged"], { uid: true }); } catch (_) { /* an unstarred warm note is not worth an error */ }
+    }
+    for (const r of kept) await keepReply(client, b, r, ctx.left);
+
+    // answer the warm notes (SMTP, from this inbox)
+    if (!ctx.dry) for (const r of replies.slice(0, 2)) {
+      try {
+        await withTimeout(transport(b.email, pass).sendMail({
+          from: b.display_name ? { name: b.display_name, address: b.email } : b.email, to: r.to,
+          subject: "Re: " + r.subject, text: snbWarmReply(rand).body,
+          headers: { "X-Aviance-Warm": "1", ...(r.ref ? { "In-Reply-To": r.ref, References: r.ref } : {}) },
+        }), SMTP_TIMEOUT_MS, "Gmail");
+        out.warm_replies++;
+      } catch (_) { /* a missed warm reply is not worth an error */ }
+    }
+  } finally { lock.release(); }
+}
+
+async function readOne(b: Row, ctx: { inboxes: Row[]; dry: boolean; settings: Row; today: string; left: () => number }, out: Row) {
   let pass = "";
   const patch: Row = { last_checked_at: new Date().toISOString() };
   let client: any = null;
@@ -306,10 +475,7 @@ async function readOne(b: Row, ctx: { inboxes: Row[]; dry: boolean; settings: Ro
     const sec = await sb.rpc("sender_inbox_secret", { p_id: b.id });
     pass = String(sec.data ?? "");
     if (!pass) return;
-    client = new ImapFlow({ host: "imap.gmail.com", port: 993, secure: true, auth: { user: b.email, pass }, logger: false,
-      socketTimeout: IMAP_TIMEOUT_MS, greetingTimeout: 10_000 });
-    await withTimeout(client.connect(), IMAP_TIMEOUT_MS, "Gmail (reading)");
-    const mine = new Set(ctx.inboxes.map((x) => x.email));
+    client = await openImap(b.email, pass, ctx.left);
 
     // Once per inbox: look at what the mailbox really is, and correct the owner's guess.
     if (!b.age_checked_at) {
@@ -339,65 +505,33 @@ async function readOne(b: Row, ctx: { inboxes: Row[]; dry: boolean; settings: Ro
       } finally { lock.release(); }
     } catch (_) { /* no Spam folder under that name: nothing to rescue */ }
 
-    const lock = await client.getMailboxLock("INBOX");
-    try {
-      const uidNext = Number(client.mailbox?.uidNext ?? 1);
-      let seen = Number(b.imap_uid_seen ?? 0);
-      // First read of an inbox: start from now, never work through years of old mail.
-      if (!seen) { patch.imap_uid_seen = Math.max(0, uidNext - 1); return; }
-      if (uidNext - 1 <= seen) return;
-      let handled = 0, top = seen;
-      const replies: { to: string; subject: string; ref: string }[] = [];
-      for await (const m of client.fetch(`${seen + 1}:*`, { uid: true, envelope: true, source: { maxLength: 24_000 } }, { uid: true })) {
-        if (handled >= 50) break;
-        handled++; top = Math.max(top, Number(m.uid));
-        const raw = m.source ? new TextDecoder().decode(m.source) : "";
-        const from = (m.envelope?.from?.[0]?.address ?? "").toLowerCase();
-        const subject = String(m.envelope?.subject ?? "");
-        // warm mail from one of our own inboxes: read it, star it, answer about half
-        if (headerOf(raw, "X-Aviance-Warm") || mine.has(from)) {
-          await client.messageFlagsAdd(String(m.uid), ["\\Seen", "\\Flagged"], { uid: true });
-          if (mine.has(from) && !/^re:/i.test(subject) && rand() < 0.5) replies.push({ to: from, subject, ref: String(m.envelope?.messageId ?? "") });
-          continue;
-        }
-        const kind = snbClassifyReply({ from, subject, text: bodyOf(raw), headers: raw.slice(0, 4000) });
-        if (kind === "bounce") {
-          // the address that failed is in the notice; try each address in it that is not ours
-          const found = new Set((bodyOf(raw).match(/[A-Z0-9._%+'-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)+/gi) ?? []).map((a) => a.toLowerCase()));
-          for (const a of found) {
-            if (mine.has(a) || /mailer-daemon|postmaster|googlemail\.com$/.test(a)) continue;
-            const r = await sb.rpc("sender_mark_inbound", { p_inbox: b.id, p_email: a, p_kind: "bounce" });
-            if (r.data === true) { out.bounces++; break; }
-          }
-        } else if (kind === "reply" || kind === "optout") {
-          const r = await sb.rpc("sender_mark_inbound", { p_inbox: b.id, p_email: addrOf(from), p_kind: kind });
-          if (r.data === true) { if (kind === "optout") out.optouts++; else out.replies++; }
-        }
-      }
-      patch.imap_uid_seen = top;
-      // answer the warm notes (outside the fetch loop; SMTP, from this inbox)
-      if (!ctx.dry) for (const r of replies.slice(0, 2)) {
-        try {
-          await withTimeout(transport(b.email, pass).sendMail({
-            from: b.display_name ? { name: b.display_name, address: b.email } : b.email, to: r.to,
-            subject: "Re: " + r.subject, text: snbWarmReply(rand).body,
-            headers: { "X-Aviance-Warm": "1", ...(r.ref ? { "In-Reply-To": r.ref, References: r.ref } : {}) },
-          }), SMTP_TIMEOUT_MS, "Gmail");
-          out.warm_replies++;
-        } catch (_) { /* a missed warm reply is not worth an error */ }
-      }
-    } finally { lock.release(); }
+    await readInbox(client, b, ctx, out, patch, pass);
+
+    // the read worked: forget earlier failures, and take down a notice that is no longer true
+    if ((b.read_fails ?? 0) !== 0) patch.read_fails = 0;
+    if (String(b.last_error ?? "").startsWith(READ_ERROR)) patch.last_error = null;
   } catch (e) {
     const msg = scrub(e, pass);
-    // only a refused password changes anything; every other read failure is just noted
-    if (/AUTHENTICATIONFAILED|Invalid credentials|Application-specific password/i.test(msg)) {
+    // a refused password stops the inbox at once; any other failure is counted, and only shown
+    // to the owner when reading has failed several times in a row
+    if (refusedPassword(msg)) {
       await sb.from("sender_inboxes").update({ state: "needs_attention", state_since: new Date().toISOString(), last_error: "Google refused the app password." }).eq("id", b.id);
       await note("needs_you", snbName(b) + ": Google refused the app password when reading the inbox. Replace the password to bring it back.", b.id);
-    } else patch.last_error = ("Could not read the inbox: " + msg).slice(0, 480);
+    } else {
+      patch.read_fails = (b.read_fails ?? 0) + 1;
+      if (patch.read_fails >= READ_FAILS_SHOWN) patch.last_error = (READ_ERROR + ": " + msg).slice(0, 480);
+    }
     out.read_errors++;
   } finally {
-    try { await client?.logout(); } catch (_) { /* already closed */ }
-    await sb.from("sender_inboxes").update(patch).eq("id", b.id);
+    if (client) {
+      try { await withTimeout(client.logout(), 5_000, "Closing"); }
+      catch (_) { try { client.close(); } catch (_) { /* already closed */ } }
+    }
+    try {
+      const r = await sb.from("sender_inboxes").update(patch).eq("id", b.id);
+      // a database that does not have the failure counter yet must still record that the read happened
+      if (r.error && "read_fails" in patch) { delete patch.read_fails; await sb.from("sender_inboxes").update(patch).eq("id", b.id); }
+    } catch (_) { /* the next read writes it */ }
   }
 }
 
@@ -454,8 +588,8 @@ Deno.serve(async (req) => {
     const toRead = inboxes.filter((b) => POOL.includes(b.state) && (!b.last_checked_at || b.last_checked_at < stale))
       .sort((a, b) => String(a.last_checked_at ?? "").localeCompare(String(b.last_checked_at ?? ""))).slice(0, READ_PER_TICK);
     for (const b of toRead) {
-      if (left() < IMAP_TIMEOUT_MS + 8_000) break;
-      await readOne(b, { inboxes, dry, settings, today }, out);
+      if (left() < READ_ROOM_MS) break;
+      await readOne(b, { inboxes, dry, settings, today, left }, out);
     }
     return json(out);
   } catch (e) {

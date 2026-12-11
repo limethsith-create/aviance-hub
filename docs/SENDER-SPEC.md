@@ -198,40 +198,48 @@ Follow the house style exactly: read live.js, settings.js, drafts.js and index.h
 /^[A-Z][a-z]+$/). Supabase client global is `sb`. Use coreOk/coreErr/coreEsc/coreAttr.
 Plain English, no jargon, no emojis, no invented numbers (an unknown figure is a dash).
 
-Sidebar: `{view:'sender', label:'Sender'}` after Prospects, owner only, its own icon, badge =
-number of inboxes in needs_attention (tone red, title "inbox needs you"/"inboxes need you").
-Route `#sender`. In ⌘K as 'Sender' ('send email inboxes leads outreach').
+**The owner sees this screen as "Outreach"** (sidebar label, title, ⌘K, every on-screen
+sentence). The route id `sender`, the file names, `viewSender`, the `sn` prefix and every
+`sender_*` database name are unchanged.
 
-Sections on the one screen, top to bottom:
-1. **Status bar**: master switch (On / Off, with a confirm when turning on that says how many
-   emails a day it will send), "Rehearsal" toggle, today's numbers: planned, sent, left,
-   replies, bounces; leads waiting; a one-line state ("Sending 9am–5pm New York time, every
-   day" / "Off — nothing is being sent"). Warnings in red when: no inboxes, no active
-   message, no leads, postal address empty (say why: US law (CAN-SPAM) expects a postal
-   address in commercial email).
-2. **Inboxes**: table (email, state chip, cap today, sent today, sent total, replies,
-   bounces, last error). Row actions: Pause / Resume, Replace password, Remove (confirm).
-   "Add an inbox" form: email, app password (type=password, autocomplete=off, never echoed,
-   cleared after submit), display name, "How old is this account?" (Used for years /
-   Old but not used lately / New), and a 3-step help note on getting an app password
-   (2-Step Verification on → myaccount.google.com/apppasswords → paste the 16 letters).
-   Calls rpc sender_add_inbox; show the RPC's error text as-is. No limit on how many.
-   Group or label reserves: "Active (n of target)", "In reserve", "Resting", "Needs you".
-3. **Leads**: counts by status; "Add leads" = paste CSV or pick a .csv file (parse in the
-   browser: header row required, `email` column required, map common header spellings such as
-   "First Name", "firstname", "Company Name", "Email Address"; quoted fields and commas inside
-   quotes handled), batch name, preview of the first 5 rows and the column mapping, then
-   import in chunks of 1,000 via sender_import_leads and show the totals (added, duplicates,
-   invalid, on the do-not-email list). A table of the latest 50 leads with status, and
-   "Remove unsent leads" (confirm). A do-not-email box: add an address or @domain, list, remove.
-4. **Messages**: list with active toggle, sent and reply counts; add / edit form (name,
-   subject, body); a live preview rendered with snbRender against a sample lead; help text on
-   `{{first_name|there}}` and `{a|b}`; warn on links, more than 120 words, ALL CAPS subject,
-   or spam words ("free", "guarantee", "act now" …) — warnings, not blocks.
-5. **The brain's rules** (settings form): active inboxes, reserves, start numbers, ceiling,
-   grow every N days, work/rest days, window, opt-out line, postal address. Save updates
-   sender_settings. Each field has a one-line plain explanation. Validate against DB ranges.
-6. **Diary**: the latest 40 sender_events, newest first, with time.
+Sidebar: `{view:'sender', label:'Outreach'}` after Prospects, owner only, its own icon, badge =
+number of inboxes in needs_attention (tone red, title "inbox needs you"/"inboxes need you").
+Route `#sender`. In ⌘K as 'Outreach'.
+
+The screen is a status strip that is always there, then ONE tab at a time:
+
+- **Status strip**: On / Off switch (a confirm when turning on says how many emails a day it
+  will send, and that they are real), the Rehearsal checkbox, today's numbers (sent, replies,
+  bounces), and one line of state ("Sending 9am–5pm New York time, every day" / "Off — nothing
+  is being sent"). Red warning lines only when something is missing: no inboxes, no active
+  message, no leads waiting, postal address empty (CAN-SPAM).
+- **Tabs** (`SN_TABS`, chosen tab in `sn.tab`, reset by `snBlank()`): Emails (default) ·
+  Inboxes · Leads · Message · Settings. Every host is always in the page (`SN_HOSTS`,
+  `SN_PANES`); a tab only hides the panes that are not its own (`hidden`), so the 30-second
+  repaint works on every tab and never moves the owner or redraws a form being typed in.
+  1. **Emails**: *Replies* from `sender_replies` (who, subject, when, which inbox, an
+     "Asked to stop" badge for opt-outs, the body; unread ones marked, and opening one writes
+     `seen_at`) and *Sent* from `sender_slots` (status sent, kind cold; `body` may be null on
+     older rows). Newest first, 200 each. These two reads run apart from the rest and a failure
+     is an empty list (Sent is retried once without `body`), because the table and the column
+     come from a later migration.
+  2. **Inboxes**: table (email, state chip, cap today, sent today, sent total, replies,
+     bounces, last error), grouped "Active (n of target)", "In reserve", "Resting", "Needs
+     you", "Paused". Row actions: Pause / Resume, Replace password, Remove (confirm).
+     "Add an inbox" form: email, From name, app password (type=password, never echoed, cleared
+     after submit) and the 3-step app-password note. The account's age is no longer asked: the
+     engine works it out from the mailbox, and a new inbox is added with
+     `p_age_class: 'dormant'`, `p_created_on: null` (replacing a password keeps the inbox's own).
+  3. **Leads**: counts by status; "Add leads" = paste CSV or pick a .csv file (parsed in the
+     browser), list name, preview of the first 5 rows and the column mapping, import in chunks
+     of 1,000 via sender_import_leads with totals. The latest 50 leads, and "Remove unsent
+     leads" (confirm).
+  4. **Message**: list with active toggle, sent and reply counts; add / edit form; a live
+     preview rendered with snbRender against a sample lead; warnings (links, more than 120
+     words, ALL CAPS subject, spam words), never blocks.
+  5. **Settings**: *Rules* (the settings form, validated against the DB ranges), the
+     *Do-not-email list* (add an address or @domain, list, remove), and *Activity* (the latest
+     40 sender_events, newest first).
 
 Re-read every 30 s while open (stop when the screen is left; see live.js for the pattern).
 Tests: `tests/sender.test.mjs` (screen: rendering each section from fixture data, CSV parser
