@@ -136,10 +136,10 @@ test('index.html loads no file twice, none for a removed screen, and npm run che
   assert.ok(!/<link[^>]+fonts\.googleapis\.com\/css2[^>]+rel="stylesheet">/.test(html), 'the web fonts do not block the first paint');
 });
 
-test('the sidebar: twelve plain places for the owner, each with its own icon, most used first', () => {
+test('the sidebar: thirteen plain places for the owner, each with its own icon, most used first', () => {
   const { run } = shell('admin');
   const items = plain(run('navItems()'));
-  assert.deepEqual(items.map((i) => i.label), ['Today', 'Calendar', 'Replies', 'Clients', 'Channels', 'Prospects', 'Outreach', 'Live', 'Onboarding', 'Money', 'Documents', 'Settings']);
+  assert.deepEqual(items.map((i) => i.label), ['Today', 'Calendar', 'Replies', 'Clients', 'Channels', 'Prospects', 'Outreach', 'Instagram', 'Live', 'Onboarding', 'Money', 'Documents', 'Settings']);
   assert.equal(new Set(items.map((i) => i.icon)).size, items.length, 'no two places share an icon');
   for (const i of items) { assert.ok(i.icon.startsWith('<svg'), i.label + ' has an icon'); assert.match(i.label, /^[A-Z][a-z]+$/); }
   // every screen that is not a place sits under one, with a way back
@@ -167,6 +167,9 @@ test('a team member who is not the owner is offered no owner-only place, in the 
   assert.equal(all.filter((l) => l === 'Outreach').length, 1, 'and there is only one Outreach');
   assert.equal(owner.run("views.sender.title"), 'Outreach');
   assert.ok(!found.includes('Outreach'), 'and it is the owner\'s alone');
+  // the Instagram list is the owner's too
+  assert.ok(all.includes('Instagram') && !found.includes('Instagram') && !labels.includes('Instagram'), 'Instagram is found by the owner only');
+  assert.equal(owner.run("views.instagram.owner"), true);
 });
 
 test('badges say what they count, in the singular and the plural', () => {
@@ -194,11 +197,11 @@ test('the phone tab bar never holds more than five: four places and More, which 
     assert.ok(tabs[4].includes('onclick="openMore()"'));
     assert.match(tabs[4], /class="badge amber" title="something is waiting in Onboarding"[^>]*>1</);
     // the sidebar still lists every place
-    assert.equal(el('navArea').innerHTML.split('<button class="nav-item').length - 1, role === 'admin' ? 12 : 8);
+    assert.equal(el('navArea').innerHTML.split('<button class="nav-item').length - 1, role === 'admin' ? 13 : 8);
     run('openMore()');
     const sheet = el('modal').innerHTML;
     const rows = [...sheet.matchAll(/<span>([^<]+)<\/span>/g)].map((m) => m[1]);
-    assert.deepEqual(rows, [...(role === 'admin' ? ['Channels', 'Prospects', 'Outreach', 'Live', 'Onboarding', 'Money', 'Documents', 'Settings'] : ['Channels', 'Prospects', 'Onboarding', 'Money']),
+    assert.deepEqual(rows, [...(role === 'admin' ? ['Channels', 'Prospects', 'Outreach', 'Instagram', 'Live', 'Onboarding', 'Money', 'Documents', 'Settings'] : ['Channels', 'Prospects', 'Onboarding', 'Money']),
       'Find a client or a screen', 'Switch light / dark', 'Sign out']);
     assert.ok(sheet.includes(`onclick="closeModal();render('journey')" aria-current="page"`));
     assert.ok(sheet.includes('onclick="closeModal();logout()"'), 'a phone can sign out');
