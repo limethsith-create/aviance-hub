@@ -282,6 +282,7 @@ body.dark [style*="background:#0000000f"]{background:rgba(255,255,255,.12)!impor
 <link rel="stylesheet" href="signin.css">
 <link rel="stylesheet" href="live.css">
 <link rel="stylesheet" href="sender.css">
+<link rel="stylesheet" href="instagram.css">
 <link rel="stylesheet" href="calfeed.css">
 </head>
 <body>
@@ -398,6 +399,7 @@ const INITIAL_HASH=location.hash||'';
 /* ---- Icons ---- */
 const I={
   send:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M21 3L10 14"/><path d="M21 3l-7 18-4-7-7-4z"/></svg>',
+  at:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-3.92 7.94"/></svg>',
   pulse:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>',
   inbox:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M3 13l3 0 2 3h8l2-3 3 0"/><path d="M3 13V7a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v6M3 13v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4"/></svg>',
   gear:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
@@ -533,6 +535,7 @@ const views={
   ending:{fn:()=>V('viewEnding'),title:'Ending',sub:'Clients on their way out, and the final figure',back:()=>render('money')},
   dataDeletion:{fn:()=>V('viewDataDeletion'),title:'Data deletion',sub:'What goes, and what we keep',back:()=>render('ending')},
   sender:{fn:()=>V('viewSender'),title:'Outreach',sub:'Cold email from your own inboxes',wide:true,owner:true},
+  instagram:{fn:()=>V('viewInstagram'),title:'Instagram',sub:'Today\'s people to message, by hand',owner:true},
   live:{fn:()=>V('viewLive'),title:'Live',sub:'Who is on aviance.online right now',owner:true},
   documents:{fn:()=>V('viewDocuments'),title:'Documents',sub:'Everything a client receives, live',owner:true},
   settings:{fn:()=>V('viewSettings'),title:'Settings',sub:'You, the calendar, and how you are paid',owner:true},
@@ -585,7 +588,7 @@ function hubIsClient(){return !!(authUser&&authUser.role==='client');}
 /* Screens that have to re-read when they are opened, rather than showing what
    they held last time. wuOnRender was written for this list and was never in
    it, so Ending and Data deletion showed stale numbers until a reload. */
-const RENDER_HOOKS=['mtOnRender','channelsOnRender','wuOnRender','lvOnRender','ntOnRender','snOnRender'];
+const RENDER_HOOKS=['mtOnRender','channelsOnRender','wuOnRender','lvOnRender','ntOnRender','snOnRender','igOnRender'];
 function render(v){
   if(!views[v]||!authUser)return;
   if(!hubAllowed(v))v=hubProspectSeat()?'prospects':'home';
@@ -657,7 +660,7 @@ function parseDeepLink(h){
   if(h==='onboarding'||h==='journey')return {view:'journey'};
   if(h==='alerts'||h==='settings'||/^settings\//.test(h))return {view:'settings'};
   if(h==='inquiries')return {view:'calendar'};
-  if(['calendar','channels','drafts','documents','prospects','sender','live','money'].includes(h))return {view:h};
+  if(['calendar','channels','drafts','documents','prospects','sender','instagram','live','money'].includes(h))return {view:h};
   const m=h.match(/^(inquiry|calendar|channels|prospect|people)\/([^/?#&=]+)$/);if(!m)return null;
   let id='';try{id=decodeURIComponent(m[2]);}catch(e){return null;}
   return /^[A-Za-z0-9_.:-]{1,120}$/.test(id)?{view:m[1],id}:null;
@@ -692,7 +695,7 @@ function lvNavToneSafe(){try{return typeof lvNavTone==='function'?lvNavTone():'a
 function navItems(){
   const n=k=>{try{return typeof window[k]==='function'?(window[k]()||''):''}catch(e){return ''}};
   const say=(c,one,many)=>c?c+' '+(String(c)==='1'?one:many):'';
-  const snd=n('snNavCount'),needs=n('dgNavCount'),cal=n('mtNavCount'),dr=n('drCount'),ch=n('chvNavCount'),late=n('jyLateCount'),money=n('moNavCount');
+  const snd=n('snNavCount'),igq=n('igNavCount'),needs=n('dgNavCount'),cal=n('mtNavCount'),dr=n('drCount'),ch=n('chvNavCount'),late=n('jyLateCount'),money=n('moNavCount');
   return [
     {view:'home',icon:I.activity,label:'Today',badge:needs,tone:'red',badgeTitle:say(needs,'thing needs you','things need you'),also:['friday','requests','work','team']},
     {view:'calendar',icon:I.calendar,label:'Calendar',badge:cal,tone:'amber',badgeTitle:say(cal,'call needs an outcome','calls need an outcome'),also:['meeting','noShows','funnel']},
@@ -701,6 +704,7 @@ function navItems(){
     {view:'channels',icon:I.chat,label:'Channels',badge:ch,tone:'red',badgeTitle:ch?ch+' unread':''},
     {view:'prospects',icon:I.inquiry,label:'Prospects',badge:'',also:['prospect']},
     {view:'sender',icon:I.send,label:'Outreach',badge:snd,tone:'red',badgeTitle:say(snd,'inbox needs you','inboxes need you')},
+    {view:'instagram',icon:I.at,label:'Instagram',badge:igq,tone:'amber',badgeTitle:say(igq,'message to send','messages to send')},
     {view:'live',icon:I.pulse,label:'Live',badge:n('lvNavCount'),tone:lvNavToneSafe(),badgeTitle:'people on aviance.online right now'},
     {view:'journey',icon:I.steps,label:'Onboarding',badge:late,tone:'amber',badgeTitle:say(late,'step is running late','steps are running late')},
     {view:'money',icon:I.money,label:'Money',badge:money,tone:'red',badgeTitle:say(money,'payment or refund needs you','payments and refunds need you'),also:['billing','monthEnd','ending','dataDeletion']},
@@ -847,7 +851,7 @@ function showLogin(){
   try{if(typeof channelsStopTimer==='function')channelsStopTimer();}catch(e){}
 }
 /* Every screen that keeps rows in memory forgets them on sign-out, so the next person on this device starts clean. */
-const FORGET_HOOKS=['mtForget','channelsForget','draftsForget','documentsForget','cbForget','jyForget','plForget','tmForget','prForget','snForget'];
+const FORGET_HOOKS=['mtForget','channelsForget','draftsForget','documentsForget','cbForget','jyForget','plForget','tmForget','prForget','snForget','igForget'];
 async function logout(){
   try{await sb.auth.signOut();}catch(e){}
   authUser=null;
@@ -924,7 +928,7 @@ function cmdkActions(){return [
 ];}
 /* [view, what it is called, other words people type]. The sidebar's places first, then the pages inside them. */
 const CMDK_SCREENS=[['home','Today','dashboard home'],['calendar','Calendar','calls bookings meetings'],['drafts','Replies','drafts bot approve inbox'],['clients','Clients','book list'],['prospects','Prospects','leads prospect window emails replies sequence'],
-  ['channels','Channels','messages chat'],['sender','Outreach','send email inboxes leads sender cold replies sent'],['journey','Onboarding','new clients steps launch'],
+  ['channels','Channels','messages chat'],['sender','Outreach','send email inboxes leads sender cold replies sent'],['instagram','Instagram','dm direct messages social owners list'],['journey','Onboarding','new clients steps launch'],
   ['billing','Invoices','billing money paid'],['documents','Documents','agreement welcome invoice'],['settings','Settings','preferences'],
   ['needsYou','Needs you','behind attention'],['funnel','Funnel','enquiries wins'],['noShows','No-shows','missed calls'],['requests','Requests','client asks questions'],
   ['friday','Friday update','weekly note'],['monthEnd','Month end','close months'],['ending','Ending','wrap up leaving cancel'],['dataDeletion','Data deletion','remove erase privacy'],
@@ -1044,6 +1048,7 @@ boot();
 <script src="live.js"></script>
 <script src="sender-brain.js"></script>
 <script src="sender.js"></script>
+<script src="instagram.js"></script>
 <script src="notify.js"></script>
 <script src="attendance.js"></script>
 <script src="calfeed.js"></script>

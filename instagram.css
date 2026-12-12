@@ -1,0 +1,77 @@
+/* The Instagram screen (instagram.js): today's people to message by hand.
+   Built for a thumb: the owner works this list on a phone, one person at a
+   time, so every control is 44px tall and the message is easy to read. */
+.ig{display:flex;flex-direction:column;gap:14px}
+.ig .section-head{margin-top:14px;display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+.ig-pane{display:flex;flex-direction:column;gap:14px;min-width:0}
+.ig-pane[hidden]{display:none}
+.ig-pane>div{display:flex;flex-direction:column;gap:14px;min-width:0}
+.ig-pane>div:empty{display:none}
+.ig-pad{padding:18px 20px}
+.ig-pad p{margin:8px 0 0;color:var(--muted);font-size:var(--fs-small);line-height:1.6}
+.ig-sub{display:block;font-size:var(--fs-min);color:var(--muted);margin-top:2px}
+.section-head .ig-sub{display:inline;margin:0}
+.ig-hint{margin:0;font-size:var(--fs-min);color:var(--muted);line-height:1.65}
+.ig-quiet{color:var(--muted)}
+.ig-note{margin:0;font-size:var(--fs-small);line-height:1.5;font-weight:600}
+.ig-bad{color:var(--red-brand,#C42408)}
+
+/* the status strip: on or off, in a sentence, and today's four numbers */
+.ig-status{padding:12px 16px;border-left:4px solid var(--border)}
+.ig-status.ig-on{border-left-color:var(--green,#1B7F4B)}
+.ig-status-top{display:flex;justify-content:space-between;align-items:center;gap:10px 20px;flex-wrap:wrap}
+.ig-line{margin:0;font-weight:600;line-height:1.4;flex:1 1 240px}
+.ig-nums{display:flex;gap:0;margin:12px 0 0;border:1px solid var(--border)}
+.ig-num{flex:1 1 0;padding:6px 14px;border-right:1px solid var(--border-soft)}
+.ig-num:last-child{border-right:0}
+.ig-num dt{font-size:var(--fs-min);color:var(--muted);white-space:nowrap}
+.ig-num dd{margin:2px 0 0;font-size:18px;font-weight:700;font-variant-numeric:tabular-nums}
+
+/* the tabs */
+.ig-tabs{display:flex;gap:0;border-bottom:1px solid var(--border);overflow-x:auto}
+.ig-tabbtn{font:inherit;font-weight:600;color:var(--muted);background:none;border:0;border-bottom:2px solid transparent;
+  margin-bottom:-1px;padding:8px 16px 10px;min-height:44px;cursor:pointer;white-space:nowrap}
+.ig-tabbtn:hover{color:var(--text)}
+.ig-tabbtn.on{color:var(--text);border-bottom-color:var(--brand)}
+.ig-tabbtn:focus-visible{outline:2px solid var(--brand);outline-offset:-2px}
+.ig-tabcount{font-size:var(--fs-min);font-weight:600;color:var(--red-brand,#C42408);margin-left:4px}
+
+/* one person */
+.ig-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
+.ig-card{padding:14px 16px;display:flex;flex-direction:column;gap:10px}
+.ig-card.ig-later{opacity:.72}
+.ig-card.ig-copied{border-left:4px solid var(--green,#1B7F4B)}
+.ig-who{line-height:1.4;overflow-wrap:anywhere}
+.ig-handle{color:var(--muted);font-size:var(--fs-small)}
+.ig-when .pill{white-space:normal}
+.ig-msg{margin:0;padding:12px 14px;background:var(--surface-2,rgba(0,0,0,.03));border:1px solid var(--border-soft);
+  white-space:pre-wrap;line-height:1.55;overflow-wrap:anywhere;user-select:all;-webkit-user-select:all}
+.ig-act{display:flex;gap:10px;flex-wrap:wrap}
+.ig-act .btn{min-height:44px;display:inline-flex;align-items:center;justify-content:center;text-decoration:none}
+
+/* rows: who was messaged, who is in the pool */
+.ig-rows{list-style:none;margin:0;padding:0;border:1px solid var(--border)}
+.ig-rows li{display:flex;justify-content:space-between;align-items:center;gap:10px 14px;flex-wrap:wrap;padding:10px 14px;border-bottom:1px solid var(--border-soft)}
+.ig-rows li:last-child{border-bottom:0}
+.ig-rowwho{flex:1 1 200px;min-width:0;line-height:1.4;overflow-wrap:anywhere}
+.ig-rowacts{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.btn.ig-sm{min-height:36px;padding:6px 10px;font-size:var(--fs-min)}
+
+/* forms */
+.ig-form{padding:20px}
+.ig-form h4{margin:0 0 10px}
+.ig-form .field{margin-top:12px}
+.ig-form textarea{width:100%;font-family:inherit;line-height:1.5}
+.ig-form .ig-hint{margin-top:8px}
+.ig-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 14px}
+.ig-narrow input{max-width:140px}
+.ig-form .ig-act{margin-top:16px}
+
+@media(max-width:760px){
+  .ig-status-top{align-items:flex-start}
+  .ig-num{padding:6px 10px}
+  .ig-tabbtn{padding:8px 12px 10px}
+  .ig-grid{grid-template-columns:1fr}
+  .ig-act .btn{flex:1 1 auto}
+  .btn.ig-sm{min-height:44px}
+}
