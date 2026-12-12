@@ -34,12 +34,15 @@ const FB_EVERY = 60000;                 /* the screen re-reads this often while 
 const FB_QUIET_MS = 2 * 3600000;        /* no scan for this long, while on, means the add-on is not running */
 const FB_CLIP = 280;                    /* a post longer than this is cut, with "more" to open it */
 const FB_INTERVALS = [20, 30, 45, 60];
+const FB_DAY_MS = 24 * 3600000;
 const FB_KINDS = [['pay', 'Wants to pay someone'], ['struggling', 'Can’t find clients'], ['howto', 'Asking how']];
 const FB_COLS = 'id,post_key,kind,why,text,reply,group_id,group_name,author_id,author_name,group_url,author_url,post_url,status,found_at,replied_at';
 
 function fbBlank(){
   return {
     settings: null, leads: null, done: null, scans: null,
+    groups: null,    /* every group the add-on knows, and when each was last read; null = not known (older database) */
+    day: null,       /* the scans of the last 24 hours: [{at, seen}] */
     err: '', loaded: false, seq: 0, timer: null,
     tab: 'leads',
     note: {},        /* what each part last told the owner: {text, bad} */
@@ -201,6 +204,12 @@ async function fbLoad(){
     fbRun(() => sb.from('fb_leads').select(FB_COLS).in('status', ['replied', 'skipped']).order('found_at', {ascending: false}).limit(100)),
     fbRun(() => sb.from('fb_scans').select('id,at,seen,matched,added,note').order('id', {ascending: false}).limit(5)),
   ]);
+  /* beside the rest, on their own: the groups table arrives with a later database
+     change, and its absence must cost nothing else on the screen */
+  const [groups, day] = await Promise.all([
+    fbRun(() => sb.from('fb_groups').select('group_id,name,last_read_at,last_direct_at,last_posts,posts_total,reads').order('last_read_at', {ascending: false, nullsFirst: false}).limit(400)),
+    fbRun(() => sb.from('fb_scans').select('at,seen').gte('at', new Date(Date.now() - FB_DAY_MS).toISOString()).order('id', {ascending: false}).limit(200)),
+  ]);
   if (seq !== fb.seq) return fbOk(null);
   fb.loaded = true;
   fb.err = !s.ok ? s.error : !leads.ok ? leads.error : '';
@@ -208,6 +217,8 @@ async function fbLoad(){
   fb.leads = leads.ok ? (leads.data || []) : null;
   fb.done = done.ok ? (done.data || []) : null;
   fb.scans = scans.ok ? (scans.data || []) : null;
+  fb.groups = groups.ok ? (groups.data || []) : null;
+  fb.day = day.ok ? (day.data || []) : null;
   return fb.err ? fbErr(fb.err) : fbOk(null);
 }
 
@@ -334,7 +345,7 @@ function fbStatusHtml(nowMs){
   </div>`;
 }
 
-const FB_TABS = [['leads', 'Leads'], ['done', 'Done'], ['settings', 'Settings']];
+const FB_TABS = [['leads', 'Leads'], ['done', 'Done'], ['groups', 'Groups'], ['settings', 'Settings']];
 function fbTabOf(t){ return FB_TABS.some(x => x[0] === t) ? t : 'leads'; }
 
 function fbTabsHtml(){
@@ -471,14 +482,59 @@ function fbSettingsHtml(nowMs){
 
 /* ---- painting and keeping it live ---------------------------------- */
 
+/* ---- which groups were read ---------------------------------------- */
+
+/* The last 24 hours in numbers: how many groups the add-on knows, how many of
+   them it read, and how many posts it looked at. Pure, given the clock. */
+function fbCoverage(nowMs){
+  const now = Number(nowMs == null ? Date.now() : nowMs);
+  const groups = fb.groups || [];
+  const fresh = g => { const at = Date.parse((g && g.last_read_at) || ''); return Number.isFinite(at) && now - at <= FB_DAY_MS; };
+  const posts = (fb.day || []).reduce((n, r) => { const at = Date.parse((r && r.at) || ''); return n + (Number.isFinite(at) && now - at <= FB_DAY_MS ? Number(r.seen) || 0 : 0); }, 0);
+  return {total: groups.length, read: groups.filter(fresh).length, never: groups.filter(g => !g.last_read_at).length, posts, scans: (fb.day || []).length};
+}
+
+/* A group's own page, or '' when its id is not one. */
+function fbGroupUrl(id){
+  return /^[A-Za-z0-9._-]{1,80}$/.test(String(id || '')) ? 'https://www.facebook.com/groups/' + id + '/' : '';
+}
+
+function fbGroupsHtml(nowMs){
+  if (fb.err || !fb.loaded) return '';
+  if (fb.groups == null) return '<div class="card fb-pad" role="status"><p>The list of groups is not in the database yet. Once it is, this fills itself in.</p></div>';
+  const now = Number(nowMs == null ? Date.now() : nowMs);
+  const groups = fb.groups;
+  if (!groups.length) return '<div class="card fb-pad"><p>No group has been read yet. After the add-on\u2019s next scan, every group you are in is listed here with when it was last read.</p></div>';
+  const c = fbCoverage(now);
+  const num = n => Number(n || 0).toLocaleString('en-US');
+  const row = g => {
+    const url = fbGroupUrl(g.group_id);
+    const name = String(g.name || '').trim() || 'A group (' + String(g.group_id) + ')';
+    const at = Date.parse(g.last_read_at || '');
+    const stale = Number.isFinite(at) && now - at > FB_DAY_MS;
+    const when = !Number.isFinite(at) ? 'Not read yet'
+      : 'Read ' + fbAgo(g.last_read_at, now) + ' \u00b7 ' + num(g.last_posts) + (Number(g.last_posts) === 1 ? ' post' : ' posts') + ' that time \u00b7 ' + num(g.posts_total) + ' in all';
+    return `<li><span class="fb-rowwho"><b>${fbEsc(name)}</b> <span class="fb-sub">${fbEsc(when)}</span></span>
+      <span class="fb-rowacts">${!Number.isFinite(at) ? '<span class="pill">Waiting</span>' : stale ? '<span class="pill amber">Over a day ago</span>' : '<span class="pill green">Read today</span>'}
+        ${url ? `<a class="btn ghost fb-sm" href="${fbEsc(url)}" target="_blank" rel="noopener noreferrer" aria-label="${fbEsc('Open ' + name + ' on Facebook')}">Open</a>` : ''}</span></li>`;
+  };
+  return `<dl class="fb-nums">
+      <div class="fb-num"><dt>Groups read, last 24 hours</dt><dd>${num(c.read)} <span class="fb-of">of ${num(c.total)}</span></dd></div>
+      <div class="fb-num"><dt>Posts looked at, last 24 hours</dt><dd>${num(c.posts)} <span class="fb-of">in ${num(c.scans)} ${c.scans === 1 ? 'scan' : 'scans'}</span></dd></div>
+    </dl>
+    <p class="fb-sub fb-gap">Each scan opens the groups read longest ago and reads at least 15 posts down each one. ${c.never ? num(c.never) + (c.never === 1 ? ' group is' : ' groups are') + ' still waiting for a first turn.' : 'Every group has had a turn.'}</p>
+    <ul class="fb-rows">${groups.map(row).join('')}</ul>`;
+}
+
 const FB_HOSTS = [
   ['fbStatusHost', fbStatusHtml],
   ['fbTabsHost', fbTabsHtml],
   ['fbLeadsHost', fbLeadsHtml],
   ['fbDoneHost', fbDoneHtml],
+  ['fbGroupsHost', fbGroupsHtml],
   ['fbSettingsHost', fbSettingsHtml],
 ];
-const FB_PANES = {leads: ['fbLeadsHost'], done: ['fbDoneHost'], settings: ['fbSettingsHost']};
+const FB_PANES = {leads: ['fbLeadsHost'], done: ['fbDoneHost'], groups: ['fbGroupsHost'], settings: ['fbSettingsHost']};
 
 /* A host is redrawn only when its HTML changed, and never under somebody's
    typing unless they pressed something themselves. */

@@ -256,22 +256,41 @@ async function fbxRunJoins(token){
   } catch (e) { /* the background went away; its timeout closes this page */ }
 }
 
-/* One reading of the page: wait, then 8–10 times expand / read / scroll. */
+/* How far down a page is read. A group's own page: until 15 posts are in hand
+   (the owner asked for at least 10 from every group). The combined feed: 30.
+   Never fewer than 6 steps, never more than 20, and it stops early when the
+   page has stopped growing (the end of the group, or nothing more will load). */
+var FBX_WANT_GROUP = 15, FBX_WANT_FEED = 30;
+var FBX_MIN_STEPS = 6, FBX_MAX_STEPS = 20, FBX_STUCK_STEPS = 6;
+
+/* Has this reading gone far enough? Pure. */
+function fbxEnough(step, have, want, stuck){
+  if (stuck >= FBX_STUCK_STEPS) return true;
+  return step >= FBX_MIN_STEPS && have >= want;
+}
+
+/* One reading of the page: wait, then expand / read / scroll until enough is read. */
 async function fbxRun(token){
   var bag = new Map();
   var hidden = document.visibilityState === 'hidden';
   var feedFound = false, pressed = 0;
-  var steps = 8 + Math.floor(Math.random() * 3);
+  var steps = 0, stuck = 0, lastHeight = -1;
   await fbxSleep(5000);
   var signedOut = fbxSignedOut(document, location.href);
-  for (var i = 0; i < steps && !signedOut; i++) {
+  var want = fbxPageInfo(location.href, document.title).group_id ? FBX_WANT_GROUP : FBX_WANT_FEED;
+  for (var i = 0; i < FBX_MAX_STEPS && !signedOut; i++) {
     var feed = document.querySelector(FBX_FEED);
     if (feed) { feedFound = true; pressed += fbxSeeMore(feed); }
-    await fbxSleep(700);
+    await fbxSleep(600);
     if (feed) fbxCollect(feed, fbxPageInfo(location.href, document.title), bag);
-    window.scrollBy(0, 1600);
-    await fbxSleep(1500);
+    steps = i + 1;
+    var height = document.documentElement ? document.documentElement.scrollHeight : 0;
+    stuck = height === lastHeight ? stuck + 1 : 0;
+    lastHeight = height;
     if (document.visibilityState === 'hidden') hidden = true;
+    if (fbxEnough(steps, bag.size, want, stuck)) break;
+    window.scrollBy(0, 2400);
+    await fbxSleep(1500);
   }
   if (!signedOut) {
     var last = document.querySelector(FBX_FEED);

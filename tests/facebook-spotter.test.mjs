@@ -291,6 +291,48 @@ test('a scan: each real request once, nothing already reported, everything clipp
   assert.equal(plain(F.fbsPick(posts, [], { pay: 'Hi {{first_name|there}}, my own words.' }))[0].reply, 'Hi Summer, my own words.');
 });
 
+test('a shared post or a lesson is not a request (the first false alert the live add-on raised)', () => {
+  /* word for word what the add-on saved as its first "lead" on 13 Dec 2026 */
+  const shared = 'Shared post from Shahriar Mahmud - Cold Email & Deliverability Shahriar Mahmud - Cold Email & Deliverability · google has been suspending workspace accounts hard this past week. full admins included. here\'s the part most people miss. when google suspends a workspace, the inboxes are gone. in most cases you can\'t appeal your way back';
+  assert.deepEqual(judge(shared, { group_name: 'Cold Email' }), { ok: false, kind: '', why: 'a shared post, not their own words' });
+  const lesson = 'google has been suspending workspace accounts hard this past week. here\'s the part most people miss. when google suspends a workspace, the inboxes are gone. cold email senders take note.';
+  assert.equal(judge(lesson).ok, false);
+  assert.equal(judge(lesson).why, 'teaching, not asking');
+  /* the word "when" in a statement about cold email is not a question */
+  assert.equal(judge('We ran cold email for six months and when the domain got flagged the whole thing stopped working for us overnight, lesson learned.').ok, false);
+  /* a real question still gets through, with a question mark or without */
+  assert.equal(judge('So when y’all send cold emails what do you put in the subject line').kind, 'howto');
+  assert.equal(judge('What do you put in the subject line of your cold emails?', { group_name: 'Cold Email' }).kind, 'howto');
+  /* and a lesson that ends by asking for help is still a request */
+  assert.equal(judge('Here\'s the problem: I own a small staffing agency and I am struggling to find clients. Does anyone know what works?').ok, true);
+});
+
+test('a post that is not about staffing gets a reply that does not talk about nurses', () => {
+  assert.equal(F.fbsIsStaffing('I run a web design studio', 'Agency Owners'), false);
+  assert.equal(F.fbsIsStaffing('I run a web design studio', 'Start A Staffing Biz'), true, 'the group says staffing');
+  assert.equal(F.fbsIsStaffing('my recruiting firm needs clients', 'Business Owners'), true, 'the post says staffing');
+  const picks = plain(F.fbsPick([
+    { group_id: '1', group_name: 'Agency Owners', author_id: '2', author_name: 'Dana Cole', text: 'Looking for someone to run cold email outreach for my web design studio. Budget ready. Who do you recommend?' },
+    { group_id: '9', group_name: 'Start A Staffing Biz', author_id: '3', author_name: 'Gee Parnell', text: 'Is there someone I can pay to get healthcare staffing contracts for me ? Update: I am looking for clients.' },
+  ], []));
+  assert.equal(picks.length, 2);
+  const [general, staffing] = picks.map((x) => x.reply);
+  assert.match(general, /^Hi Dana, /);
+  assert.doesNotMatch(general, /nurs|companies that need staff|staffing gap/i, 'nothing about nurses under a web designer\'s post');
+  assert.match(general, /staffing agencies/, 'it says plainly who we mostly work for');
+  assert.match(general, /booked call/);
+  assert.match(staffing, /^Hi Gee, /);
+  assert.match(staffing, /companies that need staff/);
+  for (const r of [general, staffing]) {
+    assert.doesNotMatch(r, /[{}]/, 'no braces left behind');
+    assert.doesNotMatch(r, /\$|guarantee/i, 'no price and no promise');
+    assert.ok(r.length <= 600);
+  }
+  /* the three general texts exist and the owner's own wording still wins over them */
+  assert.deepEqual(Object.keys(plain(F.fbsGeneralReplies())).sort(), ['howto', 'pay', 'struggling']);
+  assert.equal(F.fbsReply('pay', 'Dana Cole', { pay: 'Hey {{first_name|there}}, mine.' }, 1, true), 'Hey Dana, mine.');
+});
+
 test('the self-test the add-on runs at start-up passes, and notices a broken judge', () => {
   assert.deepEqual(plain(F.fbsSelfTest()), { ok: true, failed: [] });
   const broken = vm.createContext({});

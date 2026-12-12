@@ -86,6 +86,7 @@ function loaded(over) {
     if (q.rpc) return { data: true, error: null };
     if (q.op === 'update') return { data: null, error: null };
     if (q.table === 'fb_settings') return { data: o.settings, error: null };
+    if (q.table === 'fb_groups') return o.groups === undefined ? { data: null, error: { message: 'relation "public.fb_groups" does not exist' } } : { data: o.groups, error: null };
     if (q.table === 'fb_scans') return { data: o.scans, error: null };
     if (q.opts && q.opts.head) return { data: null, error: null, count: o.count };
     if (q.filters.some((f) => f[0] === 'eq' && f[2] === 'new')) return { data: o.leads, error: null };
@@ -273,23 +274,24 @@ test('Replied and Skip go through fb_mark, and nothing else is written', async (
   assert.match(r.error, /Only the owner/);
 });
 
-test('the tabs: three of them, Leads first, arrow keys move, and a name nobody knows is Leads', async () => {
+test('the tabs: four of them, Leads first, arrow keys move, and a name nobody knows is Leads', async () => {
   const { run } = loaded();
   await run('fbLoad()');
-  assert.deepEqual(plain(run('FB_TABS.map(t => t[0])')), ['leads', 'done', 'settings']);
-  assert.deepEqual(plain(run('FB_TABS.map(t => t[1])')), ['Leads', 'Done', 'Settings']);
+  assert.deepEqual(plain(run('FB_TABS.map(t => t[0])')), ['leads', 'done', 'groups', 'settings']);
+  assert.deepEqual(plain(run('FB_TABS.map(t => t[1])')), ['Leads', 'Done', 'Groups', 'Settings']);
   assert.equal(run("fbTabOf('settings')"), 'settings');
   assert.equal(run("fbTabOf('nonsense')"), 'leads');
   assert.equal(run('fbTabOf()'), 'leads');
   const html = run('viewFacebook()');
-  assert.equal((html.match(/role="tab"/g) || []).length, 3);
-  assert.equal((html.match(/role="tabpanel"/g) || []).length, 3);
+  assert.equal((html.match(/role="tab"/g) || []).length, 4);
+  assert.equal((html.match(/role="tabpanel"/g) || []).length, 4);
   assert.equal((html.match(/aria-selected="true"/g) || []).length, 1);
   assert.match(html, /id="fbTab-leads" aria-selected="true" aria-controls="fbPane-leads" tabindex="0"/);
   assert.match(html, /id="fbPane-done" role="tabpanel" aria-labelledby="fbTab-done" hidden/);
   assert.match(html, /Leads <span class="fb-tabcount">1<\/span>/);
   assert.equal(run("fbSetTab('done')"), 'done');
   const key = (k) => run(`fbTabKey({key: ${JSON.stringify(k)}, preventDefault(){}}); fb.tab`);
+  assert.equal(key('ArrowRight'), 'groups');
   assert.equal(key('ArrowRight'), 'settings');
   assert.equal(key('ArrowRight'), 'leads', 'it wraps');
   assert.equal(key('ArrowLeft'), 'settings');
@@ -467,7 +469,7 @@ test('nothing on this screen posts, comments, messages or signs in to Facebook',
   assert.deepEqual([...new Set(hosts)].sort(), ['www.facebook.com'], 'the only place it knows is www.facebook.com');
   assert.ok(/target="_blank" rel="noopener noreferrer"/.test(live));
   // the only things it asks the database for
-  assert.deepEqual([...new Set([...live.matchAll(/sb\.from\('(\w+)'\)/g)].map((m) => m[1]))].sort(), ['fb_leads', 'fb_scans', 'fb_settings']);
+  assert.deepEqual([...new Set([...live.matchAll(/sb\.from\('(\w+)'\)/g)].map((m) => m[1]))].sort(), ['fb_groups', 'fb_leads', 'fb_scans', 'fb_settings']);
   assert.deepEqual([...new Set([...live.matchAll(/sb\.rpc\('(\w+)'/g)].map((m) => m[1]))], ['fb_mark']);
   assert.ok(!/\.insert\(|\.upsert\(|\.delete\(/.test(live), 'it adds and removes nothing');
   for (const m of live.matchAll(/sb\.from\('(\w+)'\)[^;\n]*\.update\(/g)) assert.equal(m[1], 'fb_settings', 'the only table it updates is its settings');
@@ -586,4 +588,45 @@ test('no key and no password in any of these files', () => {
   // this test file too, without tripping over its own patterns
   const self = read('tests/facebook.test.mjs');
   assert.ok(!/eyJ[A-Za-z0-9_-]{20,}/.test(self.replace(/eyJ\[/g, '')));
+});
+
+/* ───────────── the Groups tab: which groups were read ───────────── */
+
+test('the Groups tab says how many groups were read today, and names the ones still waiting', async () => {
+  const groups = [
+    { group_id: '111', name: 'Start A Staffing Biz', last_read_at: ago(30), last_direct_at: ago(30), last_posts: 15, posts_total: 240, reads: 16 },
+    { group_id: '222', name: '<b>Us staffing</b>', last_read_at: ago(60 * 30), last_direct_at: null, last_posts: 1, posts_total: 9, reads: 3 },
+    { group_id: '333', name: '', last_read_at: null, last_direct_at: null, last_posts: 0, posts_total: 0, reads: 0 },
+    { group_id: 'bad id"onclick=', name: 'Odd one', last_read_at: null, last_direct_at: null, last_posts: 0, posts_total: 0, reads: 0 },
+  ];
+  const { run } = loaded({ groups, scans: [{ id: 9, at: ago(14), seen: 131, matched: 1, added: 1, note: '' }, { id: 8, at: ago(44), seen: 118, matched: 0, added: 0, note: '' }] });
+  await run('fbLoad()');
+  assert.deepEqual(plain(run('fbCoverage()')), { total: 4, read: 1, never: 2, posts: 249, scans: 2 });
+  const html = run('fbGroupsHtml()');
+  assert.match(html, /Groups read, last 24 hours<\/dt><dd>1 <span class="fb-of">of 4<\/span>/);
+  assert.match(html, /Posts looked at, last 24 hours<\/dt><dd>249 /);
+  assert.match(html, /2 groups are still waiting for a first turn/);
+  assert.match(html, /Start A Staffing Biz<\/b> <span class="fb-sub">Read 30 min ago · 15 posts that time · 240 in all/);
+  assert.match(html, /<span class="pill green">Read today<\/span>/);
+  assert.match(html, /<span class="pill amber">Over a day ago<\/span>/);
+  assert.match(html, /Not read yet/);
+  assert.match(html, /A group \(333\)/, 'a group with no name yet is still listed');
+  // hostile text is shown as text, and an id that is not one is never made into a link
+  assert.ok(html.includes('&lt;b&gt;Us staffing&lt;/b&gt;') && !html.includes('<b>Us staffing</b>'));
+  assert.equal((html.match(/href="https:\/\/www\.facebook\.com\/groups\//g) || []).length, 3);
+  assert.ok(!html.includes('onclick='), 'the bad id is not in any attribute');
+  assert.equal(run("fbGroupUrl('111')"), 'https://www.facebook.com/groups/111/');
+  assert.equal(run("fbGroupUrl('../x')"), '');
+});
+
+test('an older database with no groups table costs the rest of the screen nothing', async () => {
+  const { run } = loaded();                       // the fake answers "relation does not exist" for fb_groups
+  await run('fbLoad()');
+  assert.equal(run('fb.err'), '');
+  assert.equal(run('fb.groups'), null);
+  assert.match(run('fbGroupsHtml()'), /not in the database yet/);
+  assert.match(run('fbLeadsHtml()'), /Summer|Waiting for an answer/, 'the leads still show');
+  const none = loaded({ groups: [] });
+  await none.run('fbLoad()');
+  assert.match(none.run('fbGroupsHtml()'), /No group has been read yet/);
 });

@@ -47,9 +47,9 @@ const SP_DEFAULT_EXTRA = 8, SP_MAX_EXTRA = 12;
    posted lately, so without this a quiet group is never known about and never visited. */
 const SP_JOINS_URL = 'https://www.facebook.com/groups/joins/' + SP_AWAKE;
 const SP_JOINS_EVERY_MS = 6 * 3600 * 1000;
-const SP_PAGE_TIMEOUT_MS = 75 * 1000;
-const SP_GAP_MIN_MS = 20 * 1000, SP_GAP_MAX_MS = 40 * 1000;
-const SP_SCAN_STALE_MS = 10 * 60 * 1000;      /* a scan older than this is dead */
+const SP_PAGE_TIMEOUT_MS = 95 * 1000;       /* a page reads for up to about a minute now */
+const SP_GAP_MIN_MS = 12 * 1000, SP_GAP_MAX_MS = 25 * 1000;
+const SP_SCAN_STALE_MS = 25 * 60 * 1000;      /* a scan older than this is dead (nine deep pages take about ten minutes) */
 const SP_SEEN_CAP = 3000;
 const SP_REPORT_CAP = 50;
 const SP_ALERT_FRESH_MS = 10 * 60 * 1000;
@@ -99,7 +99,7 @@ function spNextScanAt(nowMs, intervalMinutes, rnd){
   const r = rnd == null ? Math.random() : Math.min(0.999999, Math.max(0, Number(rnd) || 0));
   return nowMs + spClampInterval(intervalMinutes) * 60000 + Math.floor(r * SP_JITTER_MS);
 }
-/* The wait between two Facebook pages: 20–40 s. */
+/* The wait between two Facebook pages: 12–25 s. */
 function spGapMs(rnd){
   const r = rnd == null ? Math.random() : Math.min(0.999999, Math.max(0, Number(rnd) || 0));
   return SP_GAP_MIN_MS + Math.floor(r * (SP_GAP_MAX_MS - SP_GAP_MIN_MS));
@@ -560,6 +560,8 @@ async function spPageDone(scan, res){
   if ((scan.queue[scan.idx] || {}).mode === 'joins') {
     groups = spNoteList(groups, r.groups, Date.now());
     if (!stop) await stSet({joinsAt: Date.now()});
+    scan.known = (Array.isArray(r.groups) ? r.groups : []).filter(x => x && SP_GROUP_ID_RE.test(String(x.id || '')))
+      .slice(0, 300).map(x => ({id: String(x.id), name: String(x.name || '').slice(0, 120)}));
     scan.pages[scan.pages.length - 1].groups = Object.keys(groups).length;
   }
   if ((scan.queue[scan.idx] || {}).mode === 'feed' && !stop) {   /* the feed is read: now pick the single groups for a direct look */
@@ -579,6 +581,29 @@ async function spPageDone(scan, res){
   await spFinish(scan);
 }
 
+/* What this scan read, group by group, for the hub's "which groups were read"
+   list. posts = every post read (already de-duplicated); queue/pages = the
+   pages opened. A group opened directly counts as read even when it gave no
+   post with words in it. Pure. */
+function spCoverage(posts, queue, pages){
+  const by = {};
+  const touch = (id, name) => {
+    if (!SP_GROUP_ID_RE.test(String(id || ''))) return null;
+    if (!by[id]) by[id] = {id: String(id), name: '', posts: 0, direct: false};
+    if (name && !by[id].name) by[id].name = String(name).slice(0, 120);
+    return by[id];
+  };
+  for (const p of posts || []) { const g = touch(p && p.group_id, p && p.group_name); if (g) g.posts++; }
+  (queue || []).forEach((q, i) => {
+    const page = (pages || [])[i];
+    if (!q || !q.group_id || !page || page.timed_out || page.signed_out) return;
+    if (!(page.count > 0 || page.feed_found)) return;     /* it never loaded: not read */
+    const g = touch(q.group_id, '');
+    if (g) g.direct = true;
+  });
+  return Object.keys(by).map(k => by[k]).sort((a, b) => b.posts - a.posts).slice(0, 80);
+}
+
 /* Judge what was read and tell the hub — on every scan, even an empty one. */
 async function spFinish(scan, extraNote){
   await chrome.alarms.clear(ALARM_STEP);
@@ -587,10 +612,13 @@ async function spFinish(scan, extraNote){
   const settings = await stGet('settings', null);
   let note = spScanNote(scan.pages);
   if (extraNote) note = (note === 'ok' ? extraNote : note + '; ' + extraNote).slice(0, 200);
-  let looked = 0, rows = [];
+  let looked = 0, rows = [], cover = [];
   try {
     const u = spUniquePosts(scan.posts);
     looked = u.posts.length;
+    cover = spCoverage(u.posts, scan.queue, scan.pages);
+    const names = await stGet('groups', {});
+    for (const g of cover) if (!g.name && names[g.id] && names[g.id].name) g.name = String(names[g.id].name).slice(0, 120);
     rows = spReportRows(fbsPick(u.posts, seenKeys), u.urlByKey, settings && settings.replies, seenKeys);
   } catch (e) {
     rows = [];
@@ -598,8 +626,8 @@ async function spFinish(scan, extraNote){
   }
   const matched = rows.length;
   const sent = rows.slice(0, SP_REPORT_CAP);
-  const r = await spApi('/rest/v1/rpc/fb_report', {method: 'POST', body: {p_posts: sent, p_scan: {seen: looked, matched, note}}});
-  const last = {at: Date.now(), note, seen: looked, matched, added: 0, known: 0, reported: r.ok, pages: scan.pages.length};
+  const r = await spApi('/rest/v1/rpc/fb_report', {method: 'POST', body: {p_posts: sent, p_scan: {seen: looked, matched, note, groups: cover, known: Array.isArray(scan.known) ? scan.known.slice(0, 300) : undefined}}});
+  const last = {at: Date.now(), note, seen: looked, matched, added: 0, known: 0, reported: r.ok, pages: scan.pages.length, groups: cover.length};
   if (r.ok) {
     last.added = Number(r.data && r.data.added) || 0;
     last.known = Number(r.data && r.data.known) || 0;

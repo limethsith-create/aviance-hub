@@ -159,6 +159,12 @@ var FBS_SOMEONE_TO = /\b(some(one|body)|any(one|body)|a (company|person|agency|s
 /* Asking how. */
 var FBS_HOWGET = /\bhow (do|did|does|can|could|should|would|are|is|to)\b[^.?!]{0,60}\b(get|gets|gain|find|land|secure|obtain|sign|getting|finding|gaining|landing|securing|win|winning|book|booking|reach|reaching|approach|approaching|pitch|pitching|contact|contacting)\b[^.?!]{0,50}\b(clients?|contracts?|leads?|meetings?|appointments?|customers?|accounts?|facilit(y|ies)|decision makers?|hospitals?|nursing homes?|compan(y|ies))\b/;
 var FBS_HOWTIPS = /\b(best way|best ways|any (tips|advice|suggestions|ideas|pointers)|tips|what (works|worked|is working|has worked)|where (do|did|can|should|would) (you|i|we|y'?all)( all| guys)?)\b[^.?!]{0,70}\b(clients?|contracts?|leads?)\b/;
+var FBS_SHARED = /^shared (a )?(post|memory|link|reel|video)\b( from\b)?|^(reposted|reshared)\b/;
+var FBS_LESSON = /\b(here'?s (the part|what most|what nobody|why most|the (truth|thing|problem|mistake|lesson))|most people (miss|get (this|it) wrong|don'?t (know|realize|realise))|(pro|quick|hot) tip\b|lesson(s)? learned|\bpsa\b|a reminder (that|for)|stop doing|the (biggest|#1|number one) mistake)\b/;
+/* A question put to other people, with or without a question mark ("what do
+   you put in the subject line"). The word "when" alone, in the middle of a
+   lecture, is not one. */
+var FBS_ASKING = /\b(what|how|which|where) (do|did|does|would|should|can|could|are|is) (you|y'?all|ya'?ll|yall|u|we|i|every(one|body)|people|others)\b|\b(any(one|body)|some(one|body)) (know|knows|have|has|recommend|tried|use|uses|using)\b/;
 var FBS_QUESTION = /\?|\b(how|what|when|where|which|who|should i|does any(one|body)|can (some|any)(one|body)|any (tips|advice|suggestions|ideas))\b/;
 
 /* The text as the judge reads it: cleaned, lower case, plain quotes. */
@@ -205,6 +211,13 @@ function fbsJudge(post){
 
   var sentences = fbsSentences(low), i, s;
 
+  /* Somebody passing on another person's post is not asking for anything.
+     (The first "lead" the live add-on ever saved was exactly this: a cold-email
+     consultant re-sharing his own page's post about Google suspensions.) */
+  if (FBS_SHARED.test(low)) return no('a shared post, not their own words');
+  /* A lesson is the opposite of a request: the writer is the one who knows. */
+  if (FBS_LESSON.test(low) && !/\?/.test(low)) return no('teaching, not asking');
+
   for (i = 0; i < FBS_SELLER.length; i++) {
     if (FBS_SELLER[i][0].test(low)) return no('selling: ' + FBS_SELLER[i][1]);
   }
@@ -246,7 +259,7 @@ function fbsJudge(post){
   if (FBS_HOWTIPS.test(low) && (FBS_FIRST.test(low) || /\?/.test(low))) {
     return yes('howto', 'Asks what works for getting clients.');
   }
-  if (/\bcold[- ]?(e-?mail\w*|call\w*|outreach)\b/.test(low) && FBS_QUESTION.test(low) && !/\b(i|we) (do|did|run|ran|manage|write|send) (cold|the|all|your)\b[^.?!]{0,30}\bfor (clients|agencies|companies|businesses)\b/.test(low)) {
+  if (/\bcold[- ]?(e-?mail\w*|call\w*|outreach)\b/.test(low) && (/\?/.test(low) || FBS_ASKING.test(low)) && FBS_QUESTION.test(low) && !/\b(i|we) (do|did|run|ran|manage|write|send) (cold|the|all|your)\b[^.?!]{0,30}\bfor (clients|agencies|companies|businesses)\b/.test(low)) {
     return yes('howto', 'Asks how to do cold email or cold outreach.');
   }
 
@@ -288,6 +301,24 @@ function fbsDefaultReplies(){
     struggling: 'Hi {{first_name|there}}, {plenty of good agencies get stuck at exactly this point|a lot of agencies get stuck right here}, and it is rarely the agency itself. We book sales meetings for staffing agencies with companies that need staff, and {the first booked call is free|your first booked call is on us} so you can judge the quality yourself. {Message me if you want to hear how it works|Happy to explain if you message me}.',
     howto: 'Hi {{first_name|there}}, what {tends to work|usually works} is writing to the one person who feels the staffing gap (a director of nursing, an operations manager) with a short, plain note about their problem, then following up a few times. That is the work we do for staffing agencies: we book the sales meetings, and {the first booked call is free|your first booked call is on us} so you can judge the quality. {Message me if you want to see how|Happy to explain if you message me}.'
   };
+}
+
+/* The same three, for a post that is not about staffing. The built-in replies
+   above talk about nurses and staffing gaps, which reads as a pasted advert
+   under a post from, say, a web designer. These say plainly who we mostly work
+   for and promise nothing about the reader's trade. */
+function fbsGeneralReplies(){
+  return {
+    pay: 'Hi {{first_name|there}}, this is the kind of work we do: booking sales meetings through cold email. {Most of our work is for staffing agencies|We mostly do it for staffing agencies}, so tell me what you sell and I will say honestly whether we would be a fit. {The first booked call is free|Your first booked call is on us} either way.',
+    struggling: 'Hi {{first_name|there}}, {plenty of good businesses get stuck at exactly this point|a lot of good businesses get stuck right here}, and it is rarely the work itself. We book sales meetings through cold email, mostly for staffing agencies. Tell me what you sell and I will say honestly whether we would be a fit; {the first booked call is free|your first booked call is on us} either way.',
+    howto: 'Hi {{first_name|there}}, what {tends to work|usually works} is a short, plain note to the one person who feels the problem you solve, about their problem and not about you, then a few polite follow-ups. That is the work we do, mostly for staffing agencies. {Message me if you want to see how|Happy to explain if you message me}.'
+  };
+}
+
+/* Is this post from the staffing world? The post's own words, or the group it sits in. */
+var FBS_STAFFING = /\b(staffing|recruit\w*|placements?|temp agency|nurse registry|talent (agency|acquisition)|head ?hunt\w*|job orders?|direct hire|workforce solutions)\b/;
+function fbsIsStaffing(text, group_name){
+  return FBS_STAFFING.test(fbsLow(text)) || FBS_STAFFING.test(fbsText(group_name).toLowerCase());
 }
 
 /* A small repeatable dice: the same seed always gives the same wording. */
@@ -361,9 +392,11 @@ function fbsClip(text, max){
 
 /* The finished reply for one person. `templates` is the owner's own wording
    by kind; one that is missing or blank falls back to the built-in. `seed`
-   picks the wording, so tests (and one person) always get the same one. */
-function fbsReply(kind, author_name, templates, seed){
-  var defaults = fbsDefaultReplies();
+   picks the wording, so tests (and one person) always get the same one.
+   `general` true = the post is not about staffing: use the built-in wording
+   that does not talk about nurses (the owner's own wording still wins). */
+function fbsReply(kind, author_name, templates, seed, general){
+  var defaults = general === true ? fbsGeneralReplies() : fbsDefaultReplies();
   if (!Object.prototype.hasOwnProperty.call(defaults, kind)) return '';
   var own = templates && typeof templates === 'object' ? fbsText(templates[kind]).trim() : '';
   var values = {first_name: fbsFirstName(author_name)};
@@ -401,7 +434,7 @@ function fbsPick(posts, seenKeys, templates){
       group_name: fbsClean(p.group_name).slice(0, 120),
       author_id: fbsText(p.author_id).trim().slice(0, 64),
       author_name: fbsClean(p.author_name).slice(0, 120),
-      reply: fbsReply(v.kind, p.author_name, templates, fbsHash(key))
+      reply: fbsReply(v.kind, p.author_name, templates, fbsHash(key), !fbsIsStaffing(p.text, p.group_name))
     });
   }
   return out;

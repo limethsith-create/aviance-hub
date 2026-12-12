@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Aviance Spotter",
   "short_name": "Spotter",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Reads your own Facebook group feeds for posts asking for clients and shows Aviance hub alerts on this laptop. It only scrolls and reads.",
   "minimum_chrome_version": "120",
   "permissions": [

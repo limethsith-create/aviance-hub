@@ -399,7 +399,7 @@ test('interval is clamped to at least 20 minutes and the next scan lands inside 
     assert.ok(at >= now + 30 * 60000 && at < now + 34 * 60000);
     seen.add(at);
     const gap = spGapMs();
-    assert.ok(gap >= 20000 && gap < 40000);
+    assert.ok(gap >= 12000 && gap < 25000);
   }
   assert.ok(seen.size > 50, 'not clockwork');
   assert.equal(spClampExtra(undefined), 8);
@@ -686,7 +686,7 @@ test('a scan: quiet background tab, read, close, wait, next group, then one repo
   assert.equal(w.url, 'https://www.facebook.com/groups/feed/#avsawake', 'the marker awake.js looks for');
   assert.equal(w.active, false, 'it never comes in front of what he is doing');
   assert.equal(b.k('SCAN_SURFACE'), 'tab');
-  assert.ok(b.log.alarms['spot-step'].when - Date.now() > 70000 && b.log.alarms['spot-step'].when - Date.now() <= 75000, '75 s timeout');
+  assert.ok(b.log.alarms['spot-step'].when - Date.now() > 90000 && b.log.alarms['spot-step'].when - Date.now() <= 95000, '95 s timeout');
   await tick();
   const start = b.log.sent.find(s => s.to === w.tabId);
   assert.equal(start.m.type, 'aviance-scan-start');
@@ -698,7 +698,7 @@ test('a scan: quiet background tab, read, close, wait, next group, then one repo
   assert.deepEqual(b.log.closed, [w.tabId], 'the tab it opened is closed again');
   assert.equal(b.store.scan.phase, 'gap');
   const gap = b.log.alarms['spot-step'].when - Date.now();
-  assert.ok(gap > 19000 && gap <= 40000, 'waits 20–40 s between pages');
+  assert.ok(gap > 11000 && gap <= 25000, 'waits 12–25 s between pages');
   assert.ok(b.store.groups['111'].seenAt > 0, 'groups met in the feed are remembered');
   assert.equal(b.store.scan.queue.length, 2, 'one single group (extra_groups = 1), picked after the feed was read');
   assert.equal(b.calls.filter(c => c.url.includes('fb_report')).length, 0, 'not reported until the scan is over');
@@ -718,7 +718,11 @@ test('a scan: quiet background tab, read, close, wait, next group, then one repo
   assert.equal(rep[0].headers.Authorization, 'Bearer tok-1');
   assert.equal(rep[0].headers['Content-Type'], 'application/json');
   assert.deepEqual(Object.keys(rep[0].body).sort(), ['p_posts', 'p_scan']);
-  assert.deepEqual(rep[0].body.p_scan, {seen: 3, matched: 2, note: 'ok'});
+  const {groups: cover, ...scanLine} = rep[0].body.p_scan;
+  assert.deepEqual(scanLine, {seen: 3, matched: 2, note: 'ok'});
+  /* what each group gave: 111 was only met in the feed, 777 was opened directly */
+  assert.deepEqual(cover.map(g => [g.id, g.posts, g.direct]).sort(), [['111', 2, false], ['777', 1, true]]);
+  assert.equal(cover.find(g => g.id === '777').name, 'Group 777');
   assert.equal(rep[0].body.p_posts.length, 2);
   assert.deepEqual(Object.keys(rep[0].body.p_posts[0]).sort(),
     ['author_id', 'author_name', 'group_id', 'group_name', 'kind', 'post_key', 'post_url', 'reply', 'text', 'why']);
@@ -728,7 +732,7 @@ test('a scan: quiet background tab, read, close, wait, next group, then one repo
   assert.equal(b.store.seenKeys.length, 2);
   assert.equal(b.log.closed.length, 2);
   assert.equal(b.log.alarms['spot-step'], undefined);
-  assert.deepEqual({...b.store.lastScan, at: 0}, {at: 0, note: 'ok', seen: 3, matched: 2, added: 2, known: 0, reported: true, pages: 2});
+  assert.deepEqual({...b.store.lastScan, at: 0}, {at: 0, note: 'ok', seen: 3, matched: 2, added: 2, known: 0, reported: true, pages: 2, groups: 2});
   assert.ok(b.store.groups['777'].lastDirect > 0);
 });
 
@@ -744,7 +748,8 @@ test('the same post is never sent twice, and an empty scan still reports', async
   const rep = b.calls.filter(c => c.url.includes('fb_report'));
   assert.equal(rep.length, 2);
   assert.equal(rep[0].body.p_posts.length, 1);
-  assert.deepEqual(rep[1].body, {p_posts: [], p_scan: {seen: 2, matched: 0, note: 'ok'}});
+  assert.equal(rep[1].body.p_posts.length, 0);
+  assert.deepEqual([rep[1].body.p_scan.seen, rep[1].body.p_scan.matched, rep[1].body.p_scan.note], [2, 0, 'ok']);
 });
 
 test('never two scans at once; a report from any other tab or with a wrong token is ignored', async () => {
@@ -819,7 +824,7 @@ test('signed out of Facebook: said in the note, no further pages opened', async 
   await tick();
   assert.equal(b.log.opened.length, 1);
   const rep = b.calls.find(c => c.url.includes('fb_report'));
-  assert.deepEqual(rep.body, {p_posts: [], p_scan: {seen: 0, matched: 0, note: 'signed out of Facebook'}});
+  assert.deepEqual(rep.body, {p_posts: [], p_scan: {seen: 0, matched: 0, note: 'signed out of Facebook', groups: []}});
 });
 
 test('a hidden page that read nothing is named in the note; a silent page is closed at the timeout', async () => {
@@ -834,7 +839,7 @@ test('a hidden page that read nothing is named in the note; a silent page is clo
   t.chrome.alarms.onAlarm.fns[0]({name: 'spot-step'});          /* too early: nothing happens */
   await tick();
   assert.equal(t.log.closed.length, 0);
-  t.store.scan.pageOpenedAt = Date.now() - 76000;
+  t.store.scan.pageOpenedAt = Date.now() - 96000;
   t.chrome.alarms.onAlarm.fns[0]({name: 'spot-step'});
   await tick();
   assert.equal(t.log.closed.length, 1);
@@ -843,7 +848,7 @@ test('a hidden page that read nothing is named in the note; a silent page is clo
 });
 
 test('a scan cut short by a restart is wrapped up from storage', async () => {
-  const b = loadBg({routes: scanRoutes(), store: {auth: AUTH(), scan: {token: 't', startedAt: Date.now() - 11 * 60000, idx: 1, phase: 'gap', windowId: null, tabId: null,
+  const b = loadBg({routes: scanRoutes(), store: {auth: AUTH(), scan: {token: 't', startedAt: Date.now() - 26 * 60000, idx: 1, phase: 'gap', windowId: null, tabId: null,
     queue: [{url: 'https://www.facebook.com/groups/feed/'}, {url: 'https://www.facebook.com/groups/777/?sorting_setting=CHRONOLOGICAL'}],
     pages: [{count: 1, visibility: 'visible'}], posts: [POST('111', '5', 'Ann Lee', ASK)]}}});
   await b.ctx.spSweep();
@@ -861,7 +866,7 @@ test('at most 50 posts per report; unsent ones are not marked as sent; a failed 
   await tick();
   const rep = b.calls.find(c => c.url.includes('fb_report'));
   assert.equal(rep.body.p_posts.length, 50);
-  assert.deepEqual(rep.body.p_scan, {seen: 60, matched: 60, note: 'ok'});
+  assert.deepEqual([rep.body.p_scan.seen, rep.body.p_scan.matched, rep.body.p_scan.note], [60, 60, 'ok']);
   assert.equal(b.store.seenKeys.length, 50);
 
   const f = loadBg({store: {auth: AUTH(), joinsAt: Date.now()}, routes: scanRoutes({'/rest/v1/rpc/fb_report': {status: 500, json: {message: 'boom'}}})});
@@ -1053,4 +1058,122 @@ test('awake.js reads nothing, sends nothing and asks for no permission', () => {
     assert.ok(!AWAKE.includes(bad), 'awake.js must not contain ' + bad);
   }
   assert.ok(AWAKE.includes('avsawake'), 'it keys off the marker and nothing else');
+});
+
+/* ---- reading deep enough, and saying what each group gave --------------- */
+
+test('a page is read until enough posts are in hand, not for a fixed few scrolls', () => {
+  const {ctx} = loadScan();
+  const k = n => vm.runInContext(n, ctx);
+  assert.equal(k('FBX_WANT_GROUP'), 15, 'at least 10 from every group, with room to spare');
+  assert.equal(k('FBX_WANT_FEED'), 30);
+  assert.equal(k('FBX_MAX_STEPS'), 20);
+  const {fbxEnough} = ctx;
+  assert.equal(fbxEnough(3, 40, 15, 0), false, 'never fewer than six steps, however much the first screen holds');
+  assert.equal(fbxEnough(6, 14, 15, 0), false, 'one short is not enough');
+  assert.equal(fbxEnough(6, 15, 15, 0), true);
+  assert.equal(fbxEnough(12, 3, 15, 5), false, 'a slow page is given time');
+  assert.equal(fbxEnough(12, 3, 15, 6), true, 'a page that stopped growing is not scrolled for ever');
+  /* the whole reading fits inside the time the background allows a page */
+  const longest = 5000 + k('FBX_MAX_STEPS') * (1000 + 1500 + 600);
+  assert.ok(longest < 95000 - 10000, 'even throttled to one timer a second it finishes before the timeout');
+});
+
+test('coverage: every group that gave a post or was opened is named once', () => {
+  const {spCoverage} = loadBg().ctx;
+  const posts = [POST('111', '5', 'Ann', ASK), POST('111', '6', 'Bob', CHAT), POST('222', '7', 'Cy', CHAT), {group_id: 'bad id', text: 'x'}];
+  const queue = [{url: 'feed', group_id: ''}, {url: 'g333', group_id: '333'}, {url: 'g444', group_id: '444'}, {url: 'g555', group_id: '555'}];
+  const pages = [{count: 3}, {count: 0, feed_found: true}, {count: 0, timed_out: true}, {count: 0, feed_found: false}];
+  const out = plain(spCoverage(posts, queue, pages));
+  assert.deepEqual(out.map(g => [g.id, g.posts, g.direct]), [['111', 2, false], ['222', 1, false], ['333', 0, true]],
+    'a quiet group that was opened counts as read; one that timed out or never loaded does not');
+  assert.equal(out[0].name, 'Group 111');
+  assert.deepEqual(plain(spCoverage(undefined, undefined, undefined)), []);
+});
+
+test('the groups list read off Facebook is passed to the hub once, so it knows the groups not read yet', async () => {
+  const b = loadBg({store: {auth: AUTH()}, routes: scanRoutes({'/rest/v1/fb_settings': [{...SETTINGS_ROW, extra_groups: 0}]})});
+  await b.ctx.spScanStart('manual');
+  reportFrom(b, [], {mode: 'joins', groups: [{id: 'quiet1', name: 'Start A Staffing Biz'}, {id: 'no/pe', name: 'x'}, {id: 'quiet2', name: 'Us staffing'}]});
+  await tick();
+  b.chrome.alarms.onAlarm.fns[0]({name: 'spot-step'}); await tick();
+  reportFrom(b, [POST('quiet1', '5', 'Ann Lee', CHAT)]); await tick();
+  const rep = b.calls.find(c => c.url.includes('fb_report'));
+  assert.deepEqual(rep.body.p_scan.known, [{id: 'quiet1', name: 'Start A Staffing Biz'}, {id: 'quiet2', name: 'Us staffing'}]);
+  assert.deepEqual(rep.body.p_scan.groups.map(g => [g.id, g.posts]), [['quiet1', 1]]);
+});
+
+/* ---- awake.js: the stand-in for IntersectionObserver ------------------- */
+
+function loadWatcher(hash){
+  const ticks = [];
+  const doc = {visibilityState: 'hidden', hidden: true, hasFocus: () => false, addEventListener: () => {}};
+  const win = {innerWidth: 1000, innerHeight: 800, requestAnimationFrame: () => 1, addEventListener: () => {}, IntersectionObserver: function Native(){}};
+  const ctx = {document: doc, window: win, location: {hash}, setTimeout, Date, Object, String, Array, Math, Number, parseFloat,
+    setInterval: (fn, ms) => { ticks.push({fn, ms}); return 1; }, performance: {now: () => 5}};
+  vm.createContext(ctx);
+  vm.runInContext(AWAKE, ctx, {filename: 'awake.js'});
+  return {win, ticks, tick: () => ticks.forEach(t => t.fn())};
+}
+const el = rect => ({nodeType: 1, isConnected: true, rect, getBoundingClientRect(){ const r = this.rect; return {top: r.top, left: r.left || 0, bottom: r.top + r.height, right: (r.left || 0) + (r.width == null ? 100 : r.width), width: r.width == null ? 100 : r.width, height: r.height}; }});
+
+test('the stand-in is only put in on our own page', () => {
+  const mine = loadWatcher('#avsawake'), his = loadWatcher('#something');
+  assert.notEqual(mine.win.IntersectionObserver.name, 'Native');
+  assert.equal(his.win.IntersectionObserver.name, 'Native', 'his own pages keep Chrome\'s own');
+  assert.equal(his.ticks.length, 0);
+  assert.equal(mine.ticks.length, 1);
+  assert.equal(mine.ticks[0].ms, 300);
+});
+
+test('the stand-in reports an element coming into view and leaving it, once each', () => {
+  const w = loadWatcher('#avsawake');
+  const seen = [];
+  const io = new w.win.IntersectionObserver((entries, self) => { assert.equal(self, io); for (const e of entries) seen.push([e.target.id, e.isIntersecting, Math.round(e.intersectionRatio * 100)]); });
+  const bottom = Object.assign(el({top: 5000, height: 10}), {id: 'bottom'});     /* the "load more" marker, far below the window */
+  const top = Object.assign(el({top: 100, height: 50}), {id: 'top'});
+  io.observe(bottom); io.observe(top); io.observe(top); io.observe(null); io.observe({nodeType: 3});
+  w.tick();
+  assert.deepEqual(seen, [['bottom', false, 0], ['top', true, 100]], 'the first look reports where everything stands, as the real one does');
+  w.tick();
+  assert.equal(seen.length, 2, 'nothing changed, nothing said');
+  bottom.rect = {top: 700, height: 10};                                         /* scrolled: the marker is on screen now */
+  w.tick();
+  assert.deepEqual(seen[2], ['bottom', true, 100], 'this is the moment the feed loads its next batch');
+  bottom.rect = {top: 900, height: 10};
+  w.tick();
+  assert.deepEqual(seen[3], ['bottom', false, 0]);
+  io.unobserve(top);
+  top.rect = {top: 9000, height: 50};
+  w.tick();
+  assert.equal(seen.length, 4, 'an element no longer watched is not reported');
+  io.disconnect();
+  bottom.rect = {top: 10, height: 10};
+  w.tick();
+  assert.equal(seen.length, 4);
+  assert.deepEqual([...io.takeRecords()], []);
+});
+
+test('the stand-in honours the margin and the thresholds it is given, and survives a bad element', () => {
+  const w = loadWatcher('#avsawake');
+  const seen = [];
+  /* Facebook asks to be told early: a margin below the window */
+  const early = new w.win.IntersectionObserver(es => es.forEach(e => seen.push(['early', e.isIntersecting])), {rootMargin: '0px 0px 600px 0px'});
+  const marker = el({top: 1300, height: 10});                                   /* 500px below an 800px window */
+  early.observe(marker);
+  const half = new w.win.IntersectionObserver(es => es.forEach(e => seen.push(['half', e.isIntersecting])), {threshold: 0.5});
+  const card = el({top: 760, height: 100});                                     /* 40% on screen */
+  half.observe(card);
+  const gone = el({top: 0, height: 0, width: 0});                                /* display:none */
+  const hidden = new w.win.IntersectionObserver(es => es.forEach(e => seen.push(['gone', e.isIntersecting])));
+  hidden.observe(gone);
+  const broken = new w.win.IntersectionObserver(() => { throw new Error('page bug'); });
+  broken.observe(el({top: 10, height: 10}));
+  w.tick();
+  assert.deepEqual(seen, [['early', true], ['half', false], ['gone', false]]);
+  assert.equal(early.rootMargin, '0px 0px 600px 0px');
+  assert.deepEqual([...half.thresholds], [0.5]);
+  card.rect = {top: 740, height: 100};                                          /* 60% on screen */
+  w.tick();
+  assert.deepEqual(seen[3], ['half', true]);
 });
