@@ -208,6 +208,54 @@ function fbxSignedOut(doc, href){
   return !doc.querySelector(FBX_FEED) && !!doc.querySelector('input[type="password"]');
 }
 
+/* The groups the owner is in, read off /groups/joins/. The feed only shows
+   the groups that posted lately, so without this list a quiet group is never
+   known about and never gets a direct look. Pure. */
+function fbxGroupList(doc){
+  var out = {}, links = [], i, m, id, words;
+  try { links = Array.prototype.slice.call(doc.querySelectorAll('a[href*="/groups/"]') || []); } catch (e) { links = []; }
+  for (i = 0; i < links.length; i++) {
+    m = FBX_GROUP_RE.exec(String(links[i].href || ''));
+    if (!m || FBX_NOT_GROUPS[m[1]] || !FBX_ID_RE.test(m[1])) continue;
+    id = m[1];
+    words = fbxClean(links[i].innerText)
+      .replace(/^Unread/, '')
+      .replace(/\s*Last active.*$/i, '')
+      .replace(/\s*has a new post\..*$/i, '')
+      .replace(/\s*\d+\+?\s*(new posts?|unread).*$/i, '')
+      .trim();
+    if (!out[id] || (!out[id].name && words)) out[id] = {id: id, name: words.slice(0, 120)};
+  }
+  return Object.keys(out).map(function(k){ return out[k]; });
+}
+
+/* One reading of the groups list: scroll to the end, then report the groups. */
+async function fbxRunJoins(token){
+  var bag = {}, i, list, k;
+  await fbxSleep(4000);
+  if (fbxSignedOut(document, location.href)) {
+    try { await chrome.runtime.sendMessage({type: 'aviance-scan-report', token: token, mode: 'joins', url: String(location.href).slice(0, 500), signed_out: true, groups: [], posts: []}); } catch (e) {}
+    return;
+  }
+  for (i = 0; i < 16; i++) {
+    list = fbxGroupList(document);
+    for (k = 0; k < list.length; k++) if (!bag[list[k].id] || (!bag[list[k].id].name && list[k].name)) bag[list[k].id] = list[k];
+    window.scrollBy(0, 1800);
+    await fbxSleep(1100);
+  }
+  list = fbxGroupList(document);
+  for (k = 0; k < list.length; k++) if (!bag[list[k].id] || (!bag[list[k].id].name && list[k].name)) bag[list[k].id] = list[k];
+  var groups = Object.keys(bag).map(function(x){ return bag[x]; }).slice(0, 300);
+  try {
+    await chrome.runtime.sendMessage({
+      type: 'aviance-scan-report', token: token, mode: 'joins',
+      url: String(location.href).slice(0, 500),
+      visibility: String(document.visibilityState || 'visible'),
+      signed_out: false, feed_found: groups.length > 0, groups: groups, posts: []
+    });
+  } catch (e) { /* the background went away; its timeout closes this page */ }
+}
+
 /* One reading of the page: wait, then 8–10 times expand / read / scroll. */
 async function fbxRun(token){
   var bag = new Map();
@@ -250,6 +298,6 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage)
     if (fbxStarted) { reply({ok: true, already: true}); return; }
     fbxStarted = true;
     reply({ok: true});
-    fbxRun(msg.token);
+    if (msg.mode === 'joins') fbxRunJoins(msg.token); else fbxRun(msg.token);
   });
 }
