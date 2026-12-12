@@ -169,8 +169,16 @@ async function planMissing(inboxes: Row[], settings: Row, today: string): Promis
 function transport(email: string, pass: string) {
   return nodemailer.createTransport({
     host: "smtp.gmail.com", port: 465, secure: true, auth: { user: email, pass },
+    name: "aviance.online", // the name we greet Gmail with; the default was "[127.0.0.1]", which no real mail program sends
     connectionTimeout: 15_000, greetingTimeout: 10_000, socketTimeout: 20_000,
   });
+}
+
+/** The same words as a web page, the way an ordinary mail program sends them beside the plain text. */
+function htmlOf(text: string): string {
+  const esc = String(text ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const linked = esc.replace(/https?:\/\/[^\s<]+[^\s<.,;:!?)]/g, (u) => '<a href="' + u + '">' + u + "</a>");
+  return '<div dir="ltr">' + linked.replace(/\r?\n/g, "<br>") + "</div>";
 }
 
 function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
@@ -235,7 +243,7 @@ async function sendOne(claim: Row, ctx: { inboxes: Row[]; settings: Row; message
     pass = String(sec.data ?? "");
     if (sec.error || !pass) throw Object.assign(new Error("No app password is stored for this inbox."), { responseCode: 535 });
     const from = b.display_name ? { name: b.display_name, address: b.email } : b.email;
-    const info: any = await withTimeout(transport(b.email, pass).sendMail({ from, to, subject, text, headers }), SMTP_TIMEOUT_MS, "Gmail");
+    const info: any = await withTimeout(transport(b.email, pass).sendMail({ from, to, subject, text, html: htmlOf(text), headers }), SMTP_TIMEOUT_MS, "Gmail");
     await sb.rpc("sender_mark_sent", { p_slot: claim.slot_id, p_to: to, p_subject: subject, p_smtp_id: String(info?.messageId ?? ""), p_message: messageId });
     if (claim.kind === "cold") { out.sent++; await keepSent(claim.slot_id, text); } else out.warm++;
   } catch (e) {
@@ -458,7 +466,7 @@ async function readInbox(client: any, b: Row, ctx: { inboxes: Row[]; dry: boolea
       try {
         await withTimeout(transport(b.email, pass).sendMail({
           from: b.display_name ? { name: b.display_name, address: b.email } : b.email, to: r.to,
-          subject: "Re: " + r.subject, text: snbWarmReply(rand).body,
+          subject: "Re: " + r.subject, ...((t) => ({ text: t, html: htmlOf(t) }))(snbWarmReply(rand).body),
           headers: { "X-Aviance-Warm": "1", ...(r.ref ? { "In-Reply-To": r.ref, References: r.ref } : {}) },
         }), SMTP_TIMEOUT_MS, "Gmail");
         out.warm_replies++;
