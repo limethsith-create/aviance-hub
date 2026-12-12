@@ -27,13 +27,13 @@ function shell(answer) {
   const calls = [];
   const els = {};
   const builder = (table, rpc) => {
-    const q = { table, rpc: rpc || '', op: 'select', filters: [], patch: null, rows: null, opts: null };
+    const q = { table, rpc: rpc || '', op: 'select', filters: [], patch: null, rows: null, opts: null, cols: '', sort: [] };
     const api = {
-      select: (c, o) => { if (q.op === 'select') q.opts = o || null; return api; },
+      select: (c, o) => { if (q.op === 'select') { q.opts = o || null; q.cols = String(c || ''); } return api; },
       eq: (c, v) => { q.filters.push(['eq', c, v]); return api; },
       in: (c, v) => { q.filters.push(['in', c, v]); return api; },
       gte: (c, v) => { q.filters.push(['gte', c, v]); return api; },
-      order: () => api, limit: () => api, maybeSingle: () => api,
+      order: (c, o) => { q.sort.push([c, !(o && o.ascending === false)]); return api; }, limit: () => api, maybeSingle: () => api,
       update: (p) => { q.op = 'update'; q.patch = p; return api; },
       insert: (r) => { q.op = 'insert'; q.rows = r; return api; },
       upsert: (r, o) => { q.op = 'upsert'; q.rows = r; q.opts = o; return api; },
@@ -274,6 +274,60 @@ test('the screen: three tabs, every field labelled, and a missing table read as 
   const broken = shell(() => ({ data: null, error: { message: 'relation "public.ig_prospects" does not exist' } }));
   await broken.run('igLoad()');
   assert.match(broken.run('viewInstagram()'), /not set up yet\. Run 20261223_instagram_queue\.sql/);
+});
+
+test('each card says why the finder picked the person, in their words made safe, and says nothing when there is no reason', async () => {
+  const people = [
+    { id: 1, handle: 'dana.w', full_name: 'Dana Whitfield', first_name: 'Dana', company: 'BrightCare Staffing', state: 'NC', tz: 'America/New_York', status: 'queued', note: 'Founder & CEO of BrightCare Staffing', fit: 96, why: 'founder · healthcare staffing agency · has a website' },
+    { id: 2, handle: 'byhand', full_name: 'Added By Hand', first_name: 'Added', company: '', state: 'TX', tz: 'America/Chicago', status: 'queued', fit: 0, why: '' },
+    { id: 3, handle: 'spaces', full_name: 'Only Spaces', first_name: 'Only', state: 'TX', tz: 'America/Chicago', status: 'queued', fit: 0, why: '   ' },
+    { id: 4, handle: 'oldrow', full_name: 'No Column', first_name: 'No', state: 'TX', tz: 'America/Chicago', status: 'queued' },
+    { id: 5, handle: 'nasty', full_name: 'Nasty One', first_name: 'Nasty', state: 'TX', tz: 'America/Chicago', status: 'queued', fit: 50, why: 'owner · <img src=x onerror=alert(1)> & "more"' },
+  ];
+  const { run, calls } = shell((q) => {
+    if (q.table === 'ig_settings') return { data: { id: 1, enabled: true, daily_target: 20, window_start: '07:00:00', window_end: '22:00:00', message: TEMPLATE, finder_enabled: true, finder_results_per_day: 100 }, error: null };
+    if (q.opts && q.opts.head) return { data: null, error: null, count: 3 };
+    if (q.filters.some((f) => f[0] === 'eq' && f[2] === 'queued')) return { data: people, error: null };
+    return { data: [], error: null };
+  });
+  await run('igLoad()');
+  const day = run(`igTodayHtml(${Date.parse('2026-12-14T16:00:00Z')})`);
+  assert.match(day, /<span class="ig-sub ig-why">Why: founder · healthcare staffing agency · has a website<\/span>/);
+  assert.equal((day.match(/Why: /g) || []).length, 2, 'only the two people who have a reason get the line');
+  assert.match(day, /Why: owner · &lt;img src=x onerror=alert\(1\)&gt; &amp; &quot;more&quot;</, 'the reason is escaped');
+  assert.ok(!/<img/.test(day), 'nothing from the database becomes a tag');
+  // the reasons are read with the people, and the pool is shown in the order the database offers it: best fit first
+  const asked = calls.filter((q) => q.table === 'ig_prospects' && q.op === 'select' && !(q.opts && q.opts.head));
+  assert.equal(asked.length, 3);
+  for (const q of asked) assert.match(q.cols, /,fit,why$/);
+  const pool = asked.find((q) => q.filters.some((f) => f[2] === 'new'));
+  assert.deepEqual(plain(pool.sort), [['fit', false], ['id', true]]);
+  // and the finder says plainly what the ranking is and is not
+  assert.match(run('igFinderHtml()'), /The finder ranks people by how clearly they look like an agency owner\. It cannot know who will buy\./);
+});
+
+test('a database that has no fit column yet: the list still works, without the why line', async () => {
+  const people = [{ id: 1, handle: 'janedoe', full_name: 'Jane Doe', first_name: 'Jane', company: 'Apex Staffing', state: 'TX', tz: 'America/Chicago', status: 'queued' }];
+  const { run, calls } = shell((q) => {
+    if (q.table === 'ig_settings') return { data: { id: 1, enabled: true, daily_target: 20, window_start: '07:00:00', window_end: '22:00:00', message: TEMPLATE }, error: null };
+    if (q.opts && q.opts.head) return { data: null, error: null, count: 3 };
+    if (q.table === 'ig_prospects' && (/\bwhy\b/.test(q.cols) || q.sort.some((x) => x[0] === 'fit'))) return { data: null, error: { message: 'column ig_prospects.fit does not exist' } };
+    if (q.filters.some((f) => f[0] === 'eq' && f[2] === 'queued')) return { data: people, error: null };
+    return { data: [], error: null };
+  });
+  const r = await run('igLoad()');
+  assert.equal(r.ok, true);
+  const day = run(`igTodayHtml(${Date.parse('2026-12-14T16:00:00Z')})`);
+  assert.match(day, /Hey Jane, /);
+  assert.ok(!/Why: /.test(day));
+  assert.ok(!/20261227/.test(run('viewInstagram()')), 'the owner is not shown an error for it');
+  calls.length = 0;
+  await run('igLoad()');
+  const asked = calls.filter((q) => q.table === 'ig_prospects' && q.op === 'select' && !(q.opts && q.opts.head));
+  assert.equal(asked.length, 3, 'it does not ask twice again');
+  for (const q of asked) { assert.ok(!/fit|why/.test(q.cols)); assert.ok(!q.sort.some((x) => x[0] === 'fit')); }
+  // a missing TABLE is still read as the set-up sentence, not mistaken for a missing column
+  assert.match(run(`igWords({message: 'relation "public.ig_prospects" does not exist'})`), /20261223_instagram_queue\.sql/);
 });
 
 test('the timer stops the moment the owner goes elsewhere, and sign-out forgets everything', async () => {

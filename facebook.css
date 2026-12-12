@@ -1,0 +1,98 @@
+/* The Facebook screen (facebook.js): posts in the owner's groups where somebody
+   asks for clients, each with a reply to copy. Built for a thumb: the alert
+   arrives on a phone, so every control is 44px tall, the reply box runs the
+   full width, and nothing scrolls sideways at 390px. Colours are the hub's own
+   tokens (theme.css), so light and dark follow the hub's switch. */
+.fb{display:flex;flex-direction:column;gap:14px;min-width:0;max-width:100%}
+.fb .section-head{margin-top:14px;display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+.fb-pane{display:flex;flex-direction:column;gap:14px;min-width:0}
+.fb-pane[hidden]{display:none}
+.fb-pane>div{display:flex;flex-direction:column;gap:14px;min-width:0}
+.fb-pane>div:empty{display:none}
+.fb-pad{padding:18px 20px}
+.fb-pad p{margin:8px 0 0;color:var(--muted);font-size:var(--fs-small);line-height:1.6}
+.fb-pad p:first-child{margin-top:0}
+.fb-sub{display:block;font-size:var(--fs-min);color:var(--muted);margin-top:2px;overflow-wrap:anywhere}
+.fb-who .fb-sub{display:inline;margin:0}
+.fb-hint{margin:0;font-size:var(--fs-min);color:var(--muted);line-height:1.65}
+.fb-quiet{color:var(--muted)}
+.fb-note{margin:0;font-size:var(--fs-small);line-height:1.5;font-weight:600}
+.fb-bad{color:var(--red-brand,#C42408)}
+/* the add-on has gone quiet: said calmly, not in red */
+.fb-warn{margin:8px 0 0;padding:10px 12px;font-size:var(--fs-small);line-height:1.5;
+  background:var(--surface-2,rgba(0,0,0,.03));border:1px solid var(--border);border-left:4px solid var(--amber,#B7791F)}
+
+/* the status strip: on or off, and the last scan, in two sentences */
+.fb-status{padding:12px 16px;border-left:4px solid var(--border);display:flex;flex-direction:column;gap:4px}
+.fb-status.fb-on,.fb-switch.fb-on{border-left-color:var(--green,#1B7F4B)}
+.fb-status-top{display:flex;justify-content:space-between;align-items:center;gap:10px 20px;flex-wrap:wrap}
+.fb-status-top h4{margin:0}
+.fb-status-top .btn{min-height:44px}
+.fb-line{margin:0;font-weight:600;line-height:1.4}
+
+/* the tabs */
+.fb-tabs{display:flex;gap:0;border-bottom:1px solid var(--border);overflow-x:auto}
+.fb-tabbtn{font:inherit;font-weight:600;color:var(--muted);background:none;border:0;border-bottom:2px solid transparent;
+  margin-bottom:-1px;padding:8px 16px 10px;min-height:44px;cursor:pointer;white-space:nowrap}
+.fb-tabbtn:hover{color:var(--text)}
+.fb-tabbtn.on{color:var(--text);border-bottom-color:var(--brand)}
+.fb-tabbtn:focus-visible{outline:2px solid var(--brand);outline-offset:-2px}
+.fb-tabcount{font-size:var(--fs-min);font-weight:600;color:var(--red-brand,#C42408);margin-left:4px}
+
+/* one post */
+.fb-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
+.fb-card{padding:14px 16px;display:flex;flex-direction:column;gap:10px;min-width:0}
+.fb-card.fb-copied{border-left:4px solid var(--green,#1B7F4B)}
+.fb-who{line-height:1.4;overflow-wrap:anywhere}
+.fb-kind .pill{white-space:normal}
+.fb-post{margin:0;padding:12px 14px;background:var(--surface-2,rgba(0,0,0,.03));border:1px solid var(--border-soft);
+  white-space:pre-wrap;line-height:1.55;overflow-wrap:anywhere}
+.fb-more{font:inherit;font-weight:600;color:var(--brand);background:none;border:0;padding:0 4px;min-height:24px;cursor:pointer;text-decoration:underline}
+.fb-more:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
+.fb-replyfield{margin:0;min-width:0}
+.fb-reply{display:block;width:100%;max-width:100%;box-sizing:border-box;min-height:120px;font-family:inherit;font-size:var(--fs-base);
+  line-height:1.5;resize:vertical}
+.fb-act{display:flex;gap:10px;flex-wrap:wrap}
+.fb-act .btn{min-height:44px;display:inline-flex;align-items:center;justify-content:center;text-decoration:none}
+
+/* rows: what was answered or skipped */
+.fb-rows{list-style:none;margin:0;padding:0;border:1px solid var(--border)}
+.fb-rows li{display:flex;justify-content:space-between;align-items:center;gap:10px 14px;flex-wrap:wrap;padding:10px 14px;border-bottom:1px solid var(--border-soft)}
+.fb-rows li:last-child{border-bottom:0}
+.fb-rowwho{flex:1 1 220px;min-width:0;line-height:1.4;overflow-wrap:anywhere}
+.fb-rowwho b+.fb-sub{display:inline;margin:0}
+.fb-rowacts{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.btn.fb-sm{min-height:36px;padding:6px 10px;font-size:var(--fs-min);display:inline-flex;align-items:center;text-decoration:none}
+
+/* settings */
+.fb-form{padding:20px;min-width:0}
+.fb-form h4{margin:0 0 10px}
+.fb-form .field{margin-top:12px}
+.fb-form textarea{display:block;width:100%;max-width:100%;box-sizing:border-box;font-family:inherit;line-height:1.5}
+.fb-form .fb-hint{margin-top:8px}
+.fb-form .fb-note{margin-top:10px}
+.fb-switch{border-left:4px solid var(--border)}
+.fb-narrow select{max-width:180px;min-height:44px}
+.fb-form .fb-act{margin-top:16px}
+.fb-preview{margin:8px 0 0;padding:10px 12px;background:var(--surface-2,rgba(0,0,0,.03));border:1px solid var(--border-soft);
+  font-size:var(--fs-small);line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere}
+.fb-preview .fb-sub{margin:0 0 4px}
+.fb-steps{margin:0;padding-left:22px;display:flex;flex-direction:column;gap:8px;line-height:1.55}
+.fb-steps .fig{overflow-wrap:anywhere}
+
+/* dark: the tokens do the work; these two only soften what was drawn for a white page */
+body.dark .fb-post,body.dark .fb-preview,body.dark .fb-warn{background:var(--surface-2,rgba(255,255,255,.04))}
+body.dark .fb-warn{border-left-color:var(--amber,#E0A93B)}
+
+@media(max-width:760px){
+  .fb-pad,.fb-form{padding:16px}
+  .fb-tabbtn{padding:8px 12px 10px}
+  .fb-act{display:grid;grid-template-columns:1fr 1fr}
+  .fb-act .btn{width:100%;min-width:0;padding-left:8px;padding-right:8px}
+  .fb-form .fb-act{display:flex}
+  .fb-form .fb-act .btn{flex:1 1 auto}
+  .btn.fb-sm{min-height:44px}
+  .fb-status-top .btn{flex:1 1 auto}
+  .fb-narrow select{max-width:100%;width:100%}
+  .fb-reply{font-size:16px}
+}

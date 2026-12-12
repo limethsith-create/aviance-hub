@@ -1,0 +1,244 @@
+/* phone.css — the hub on a phone. Loaded last, so what is here wins.
+   Only rules for narrow screens belong in this file.
+
+   Two blocks, and nothing outside them:
+   1. max-width:860px — the shell's own phone breakpoint (index.html: the sidebar
+      goes and the tab bar comes). Shell, sheets, tap targets, safe areas, and
+      colours that could not be read. Nothing here moves a layout.
+   2. max-width:760px — a phone held upright. Everything that reflows a screen:
+      one column, 2x2 number grids, tables that scroll inside their own box.
+   !important appears only where an inline style or a more specific rule in a
+   screen's own stylesheet forces it; each one says which. */
+
+@media (max-width:860px){
+
+  /* ============ SHELL ============ */
+  /* The tab bar sits in the page flow (not fixed), so it never covers content;
+     it only has to clear the home indicator, and the notch when held sideways. */
+  .tabbar{padding-bottom:env(safe-area-inset-bottom);padding-left:max(4px,env(safe-area-inset-left));padding-right:max(4px,env(safe-area-inset-right))}
+  /* Tabs were 48px with a 13px label squeezed under the icon. */
+  .tab{min-height:54px}
+  /* brand.css left 72px under every screen from when the bar floated: dead space at the end of each scroll. */
+  .content{padding:16px max(16px,env(safe-area-inset-right)) 28px max(16px,env(safe-area-inset-left));overflow-wrap:break-word;overscroll-behavior-y:contain}
+  /* Sideways, the title and the bell went under the notch. */
+  .topbar,body.dark .topbar{padding-left:max(16px,env(safe-area-inset-left));padding-right:max(16px,env(safe-area-inset-right))}
+  /* A long screen title pushed the bell off; it now cuts with … instead. */
+  .page-title h2{font-size:20px;line-height:1.25}
+  .back-btn{margin-left:-10px}
+
+  /* ============ SHEETS: More, every dialog, find, the bell ============ */
+  /* 92vh is taller than what is visible while Safari's bars show, so the foot of a
+     dialog sat under the browser bar. dvh is the part of the screen you can see. */
+  .modal{width:100%;max-height:calc(100dvh - 20px - env(safe-area-inset-top));overscroll-behavior:contain;padding-bottom:env(safe-area-inset-bottom)}
+  /* The buttons of a long form were below the fold: they now stay at the foot of the sheet. */
+  .modal-foot{position:sticky;bottom:0;z-index:1;border-radius:0;padding:12px 16px}
+  .modal-foot .btn{flex:1 1 0;justify-content:center}
+  .modal-head{padding:16px}
+  .modal-body{padding:16px}
+  /* A dialog a screen draws without the head/body/foot parts (Add a client) had its fields against the glass. */
+  :where(.modal)>:where(:not(.modal-head,.modal-body,.modal-foot)){padding:16px}
+  /* Two fields side by side in a 358px sheet were 160px each: one column. */
+  .modal .field.row2{grid-template-columns:1fr}
+  /* More: rows a thumb can hit, and room under the last one. */
+  .more-item{min-height:52px;padding:12px 4px;font-size:16px}
+  .more-list{padding-bottom:12px}
+  /* Find: 12vh down and 52vh tall put half the list behind the keyboard. Top of the screen, and as tall as what is visible. */
+  .cmdk-wrap{padding:calc(8px + env(safe-area-inset-top)) 8px 0}
+  .cmdk{width:100%;max-width:none;max-height:calc(100dvh - 16px - env(safe-area-inset-top));display:flex;flex-direction:column}
+  .cmdk-list{max-height:none;flex:1 1 auto;min-height:0;overscroll-behavior:contain}
+  .cmdk-item{min-height:52px}
+  .cmdk-item small{font-size:13px}
+  /* The bell's list hung off the right edge with a 12px gap on one side only. */
+  .notif-pop{left:8px;right:8px;width:auto;max-width:none}
+  .notif-list{max-height:calc(100dvh - 190px);overscroll-behavior:contain}
+
+  /* ============ TAP TARGETS ============ */
+  /* Anything under 16px in a field makes iOS zoom the whole page when you tap it. theme.css says so too; said again here so this file stands alone. */
+  input,select,textarea{font-size:16px}
+  /* Small buttons a screen made 32-40px on purpose for a mouse. !important: each is set by a two-class rule (.btn.sn-sm, .jy-row-acts .btn). */
+  .content .btn,.modal .btn,.btn.sn-sm,.btn.ig-sm{min-height:44px!important}
+  /* Fields were 36-42px. !important: .sn-rule-f input and .st-fld input set their own height. */
+  .content input:not([type=checkbox],[type=radio],[type=range],[type=file]),.content select,.modal input:not([type=checkbox],[type=radio]),.modal select{min-height:44px!important}
+  /* Tick boxes were 13px. */
+  .content input[type=checkbox],.content input[type=radio],.modal input[type=checkbox],.modal input[type=radio]{width:20px;height:20px;flex:none}
+  /* Text links that act as buttons: 14-21px tall. Pad them to a finger without moving the text around them. */
+  .cb-link,.lv-go,.ig-handle,.fu-mail,.pt-link,.dr-link{display:inline-flex;align-items:center;min-height:44px}
+  .tm-grant-x{min-width:44px;min-height:44px}
+  .pr-tab{min-height:44px}
+  summary{min-height:44px;display:flex;align-items:center;cursor:pointer}
+  summary.sn-mailline{display:grid}
+
+  /* ============ COLOURS THAT COULD NOT BE READ ============ */
+  /* brand.css sets --field to black, and four places use it as a BACKGROUND under dark text:
+     the "They said" quote on Replies, the bot draft in a channel, the two filters on Work, the Friday note. */
+  .dr-said,.chv-bot-item,.tm-field select,.dg-note-edit{background:var(--surface-2)}
+
+  /* ============ A SCREEN THAT SLID SIDEWAYS ============ */
+  /* Inboxes and Team: the screen-reader-only labels inside a table cell are position:absolute. Their
+     scroll box was not their container, so they escaped it and widened the whole page (954px on a 768px tablet). */
+  .sn-scroll,.tm-scroll,.fu-scroll{position:relative}
+
+  /* ============ SIGN IN ============ */
+  /* The form started under the notch and its last line sat on the home indicator. */
+  .login-screen{padding:calc(20px + env(safe-area-inset-top)) 20px calc(20px + env(safe-area-inset-bottom));overflow-y:auto;align-items:flex-start}
+  /* Centred while it fits; once "Create an account" opens and it is taller than the screen, the top is no longer cut off. */
+  .login-wrap{margin:auto}
+  .login-screen .forgot-link{display:flex;justify-content:flex-end;align-items:center;min-height:44px;font-size:13px}
+  .login-screen .login-link{min-height:44px;display:inline-flex;align-items:center}
+  .login-hint{font-size:14px;line-height:1.6}
+}
+
+@media (max-width:760px){
+
+  /* ============ EVERY SCREEN ============ */
+  /* Secondary copy was 13px and the smallest size 11px. 14px is the floor for anything read as a
+     sentence; labels, pills and table heads go from 11px to 12px. */
+  :root{--fs-small:14px;--fs-min:12px}
+  /* Whole sentences set in the smallest size (hints under a field, the note under a list). */
+  .sn-hint,.ig-hint,.sn-map,.sn-rule-f small,.dg-note-foot,.gu-sub,.gu-recon,.fu-dim{font-size:14px;line-height:1.55}
+  .sn-sub,.ig-sub{font-size:13px}
+  /* Grids and flex rows refuse to shrink below their longest word, which is how one long
+     email pushed a whole screen sideways. Let the direct parts of a screen shrink. */
+  .view>*,.view>*>*{min-width:0}
+  /* Long emails, links and ids break instead of pushing. */
+  .content a,.content .fig,.content code,.content small,.modal a{overflow-wrap:anywhere}
+  /* Cards a screen fills with bare text (Settings, Laptop notifications, Pop-ups) had no padding at all. */
+  :where(.content .card:has(>h3,>h4,>b,>p)){padding:16px}
+  :where(.content .card)>:where(h3,h4):first-child{margin-bottom:8px}
+  /* Section headings: 28px above was a desktop rhythm. */
+  .section-head{margin:20px 0 10px}
+  .empty{padding:32px 16px}
+  /* Rows of buttons: each takes its share of the line instead of a ragged edge. */
+  .toolbar .btn,.cb-top-acts .btn,.cb-mover-btns .btn,.sn-act .btn,.ig-act .btn,.dr-acts .btn,.st-act .btn{flex:1 1 auto;justify-content:center}
+
+  /* ============ NUMBER TILES: 2x2, never 3 or 4 squeezed ============ */
+  .cb-sum,.jy-sum{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;width:100%}
+  .cb-tile,.jy-tile{min-width:0}
+  /* Three tiles: the third takes the full line instead of leaving a hole beside it. */
+  .cb-tile:nth-child(3):last-child,.jy-tile:nth-child(3){grid-column:1/-1}
+  .jy-legend{grid-column:1/-1;flex-wrap:wrap;gap:6px 12px}
+  .cb-top{align-items:stretch}
+  .cb-top-acts{width:100%}
+  .sn-nums,.ig-nums{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
+  .sn-nums:has(>:nth-child(3):last-child){grid-template-columns:repeat(3,minmax(0,1fr))}
+  .sn-leadnums{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .sn-num,.ig-num{border-bottom:1px solid var(--border-soft);padding:8px 12px}
+  .sn-num dt,.ig-num dt{white-space:normal}
+
+  /* ============ TAB ROWS: one line that slides, no scrollbar, a shadow where there is more ============ */
+  /* The rows ran off the right with nothing to say so ("Setting", "Alert"). They stay on one line and
+     slide; the right edge carries a soft shadow only while more is hidden (the first background
+     travels with the row and covers the shadow once you reach the end). */
+  .sn-tabs,.ig-tabs,.fb-tabs,.pr-tabs,.oc-switch,.seg{--edge:var(--bg);flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch;overscroll-behavior-x:contain;
+    background:linear-gradient(to left,var(--edge) 40%,transparent) right/36px 100% no-repeat local,linear-gradient(to left,rgba(0,0,0,.2),transparent) right/18px 100% no-repeat scroll,var(--edge)}
+  .oc-switch{--edge:var(--surface)}
+  .seg{--edge:var(--surface-2)}
+  .sn-tabs::-webkit-scrollbar,.ig-tabs::-webkit-scrollbar,.fb-tabs::-webkit-scrollbar,.pr-tabs::-webkit-scrollbar,.seg::-webkit-scrollbar{display:none}
+  .sn-tabbtn,.ig-tabbtn,.fb-tabbtn,.pr-tab,.oc-btn,.seg button{flex:0 0 auto;white-space:nowrap}
+  /* Tighter sides so five tabs, and the four channels, fit a 390px screen without sliding at all. */
+  .sn-tabbtn,.ig-tabbtn,.fb-tabbtn{padding:10px 9px 12px}
+  .oc-btn{flex:1 0 auto;padding:8px 9px;font-size:14px}
+  .oc-count{margin-left:4px;min-width:18px;padding:1px 5px}
+
+  /* ============ TABLES: scroll inside their own box, first column stays ============ */
+  /* Squeezed to the screen, an email column broke one letter to a line. Each table keeps a
+     readable width and its wrapper slides; a shadow on the right edge says there is more.
+     position:relative matters: the screen-reader-only labels inside a cell are position:absolute,
+     and without it they escaped the box and made the WHOLE page slide sideways (Inboxes, Team). */
+  .sn-scroll,.tm-scroll,.fu-scroll,.st-tab,.dg [style*="overflow-x"]{position:relative;overflow-x:auto;-webkit-overflow-scrolling:touch;overscroll-behavior-x:contain;
+    background:linear-gradient(to left,var(--surface) 30%,transparent) right/40px 100% no-repeat local,linear-gradient(to left,rgba(0,0,0,.14),transparent) right/14px 100% no-repeat scroll,var(--surface)}
+  .sn-tab,.tm-table,.fu-table{min-width:660px}
+  /* Settings has no box round its tables (the form under them shares the card), so the table itself is the box that slides. */
+  .st-tab{display:block;width:auto;max-width:100%}
+  .st-tab th,.st-tab td{min-width:92px;max-width:230px}
+  .sn-tab th:first-child,.sn-tab td:first-child,.tm-table th:first-child,.tm-table td:first-child,.fu-table th:first-child,.fu-table td:first-child{position:sticky;left:0;z-index:1;background:var(--surface);width:176px;min-width:176px;max-width:176px;box-shadow:1px 0 0 var(--border)}
+  .sn-grp th:first-child,.tm-table th:first-child{background:var(--surface-2)}
+  .sn-grp th:first-child{position:static;max-width:none;box-shadow:none}
+  .sn-tab td,.st-tab td{overflow-wrap:break-word}
+  .sn-acts{white-space:normal}
+  .sn-acts .btn{margin:0 8px 8px 0}
+
+  /* ============ OUTREACH: email (sn), Instagram (ig), Facebook (fb) ============ */
+  .sn-pad,.ig-pad,.sn-form,.ig-form{padding:16px}
+  .sn-status,.ig-status{padding:12px 14px}
+  /* The list of mails: one column that can shrink (1fr alone cannot), so an address wraps inside its row. */
+  .sn-mailline{grid-template-columns:minmax(0,1fr);padding:12px 14px}
+  .sn-mailmeta{overflow-wrap:anywhere;font-size:12px}
+  .sn-list li,.ig-rows li{flex-wrap:wrap;overflow-wrap:anywhere}
+  /* Rules: the field was a 140px box in a 358px card. */
+  .sn-rule-f input,.sn-rule-f input[type=number],.sn-rule-f input[type=time],.ig-narrow input{max-width:none;width:100%}
+  .sn-rule>label{font-size:15px}
+  .sn-inline>*{flex:1 1 100%}
+  .ig-card{padding:14px}
+  .ig-status-top .btn{flex:1 1 100%;justify-content:center}
+  .ig-msg{font-size:15px}
+
+  /* ============ SETTINGS ============ */
+  /* A 190px label beside the field left the field 150px and pushed it off the screen: label above field. */
+  .st-row{flex-direction:column;gap:6px;padding:12px 0}
+  .st-lab{width:auto}
+  .st-lab small{font-size:13px;line-height:1.45}
+  .st-fld{width:100%}
+  /* !important: .st-fld input[type=number] caps the width at 92px with three classes' worth of selector. */
+  .st-fld input:not([type=checkbox],[type=radio]),.st-fld select,.st-fld textarea{flex:1 1 100%;width:100%;min-width:0;max-width:none!important}
+  .st-days label{min-height:44px;min-width:72px}
+  .st-msg,.st-err,.st-note{font-size:14px;line-height:1.5}
+  .st-act{flex-wrap:wrap}
+  /* The payment methods were four columns of fields: one. !important: the grid is written inline in settings.js. */
+  .st-wrap [style*="grid-template-columns"]{grid-template-columns:minmax(0,1fr)!important}
+
+  /* ============ TEAM and WORK ============ */
+  .tm-grantcard,.pr-one,.pr-kv,.pr-msgs,.pr-tabbed,.oc-alerts{grid-template-columns:minmax(0,1fr)}
+  /* A person and the clients they may see, on one line, ran 180px past the edge. */
+  .tm-prow{flex-wrap:wrap}
+  .tm-grants{margin-left:0;width:100%}
+  .tm-grant{max-width:100%;overflow-wrap:anywhere}
+  .tm-grant-add{flex-direction:column;align-items:stretch}
+  .tm-grant-add select,.tm-grant-add .btn{width:100%;min-width:0;justify-content:center}
+  .tm-table td{height:auto}
+  .tm-table .pill{white-space:nowrap}
+  .tm-card h5,.tm-tag{overflow-wrap:anywhere}
+  .tm-tag{white-space:normal}
+  .tm-cardfoot{flex-wrap:wrap}
+
+  /* ============ PROSPECTS and one PROSPECT ============ */
+  .pr-pad{padding:16px}
+  .pr-one-co{font-size:22px;line-height:1.2;overflow-wrap:anywhere}
+  .pr-kv-row>*,.pr-body,.pr-msg h5{min-width:0;overflow-wrap:anywhere}
+  .pr-filters{flex-wrap:wrap}
+
+  /* ============ CLIENTS and one CLIENT ============ */
+  .cb-row{grid-template-columns:minmax(0,1fr) 20px}
+  .cb-in{font-size:16px}
+  .cb-lab{font-size:14px}
+
+  /* ============ ONBOARDING (journey) ============ */
+  .jy-row-acts{display:flex;flex-wrap:wrap;gap:8px;width:100%}
+  .jy-row-acts .btn{flex:1 1 auto;justify-content:center}
+  .jy-row-foot{flex-direction:column;align-items:stretch;gap:10px}
+  /* The company name was cut mid-word with no …: it wraps, and is tall enough to tap. */
+  .jy-co{display:block;white-space:normal;overflow:visible;padding:6px 0;min-height:32px}
+
+  /* ============ LIVE ============ */
+  .lv-foot{font-size:13px;line-height:1.6}
+  .nt-panel{gap:8px;align-items:flex-start}
+
+
+  /* ============ CALENDAR ============ */
+  /* The view switch and "Add" sat on one unbreakable line, 40px wider than a 360px screen. */
+  .mt-tools{flex-wrap:wrap;flex:1 1 100%;min-width:0}
+  .mt-tools .btn{flex:1 1 auto}
+  .mt-nav{flex:1 1 100%}
+  .mt-nav .btn{flex:1 1 auto}
+
+  /* ============ CHANNELS ============ */
+  .chv-msg,.chv-body{overflow-wrap:anywhere}
+
+  /* ============ SMALL PHONES (360px Android) ============ */
+  @media (max-width:380px){
+    /* The four channels and the five tabs still fit one line without sliding. */
+    .oc-switch{gap:2px}
+    .oc-btn{padding:8px 6px}
+    .sn-tabbtn,.ig-tabbtn,.fb-tabbtn{padding:10px 6px 12px}
+  }
+}

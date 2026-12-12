@@ -259,7 +259,9 @@ test('what the owner reads says Outreach, never the Sender; the route and the na
   assert.doesNotMatch(seen.replace(/<[^>]*>/g, ' '), /\bSender\b/, 'no on-screen wording says Sender');
   assert.doesNotMatch(seen.replace(/<[^>]*>/g, ' '), /\bbrain\b|Diary/i);
   assert.match(seen, /Outreach/);
-  assert.match(read('index.html'), /sender:\{fn:\(\)=>V\('viewSender'\),title:'Outreach'/);
+  // the email screen is drawn under the row of channels now (reach-channels.js), still on the route "sender"
+  assert.match(read('index.html'), /sender:\{fn:\(\)=>V\('ocView','sender'\),title:'Outreach'/);
+  assert.match(read('reach-channels.js'), /\['sender', 'Email', 'viewSender'/);
   assert.match(read('index.html'), /\{view:'sender',icon:I\.send,label:'Outreach'/);
 });
 

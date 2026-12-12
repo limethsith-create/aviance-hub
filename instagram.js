@@ -37,12 +37,18 @@ const IG_OWNER_OFFSET_MIN = 330;   /* the owner's clock: Sri Lanka, a fixed +05:
 const IG_PER_HOUR = 5;             /* more than this in an hour starts to look like a machine */
 const IG_TZ = 'America/New_York';  /* "today" is the US east-coast day, as the database counts it */
 const IG_COLS = 'id,handle,full_name,first_name,company,role,state,tz,note,status,queued_on,sent_at,replied_at,created_at';
+/* The finder's fit number and its reasons (20261227_instagram_fit.sql). Asked
+   for until the database says it does not have them; then the screen works
+   as it did before, without the "Why" line. */
+const IG_FIT_COLS = ',fit,why';
+const IG_NO_FIT = 'The Instagram list has no fit column yet. Run 20261227_instagram_fit.sql in Supabase.';
 
 function igBlank(){
   return {
     settings: null, queue: null, sent: null, people: null, counts: null, runs: null,
     err: '', loaded: false, seq: 0, timer: null,
     tab: 'today',
+    fitCols: true,   /* false once the database has said it has no fit/why columns */
     note: {},        /* what each part last told the owner: {text, bad} */
     painted: {},     /* the HTML each host holds, so nothing is redrawn for nothing */
     copied: 0,       /* the person whose message was last copied */
@@ -71,6 +77,7 @@ async function igRun(fn){
 /* A database complaint, in a sentence. */
 function igWords(e){
   const m = String((e && e.message) || e || '');
+  if (/\b(fit|why)\b/.test(m) && /column/i.test(m) && /does not exist|not find|schema cache/i.test(m)) return IG_NO_FIT;
   if (/ig_prospects|ig_settings|ig_fill_queue/i.test(m) && /does not exist|not find|schema cache/i.test(m)) {
     return 'The Instagram list is not set up yet. Run 20261223_instagram_queue.sql in Supabase and this screen fills itself in.';
   }
@@ -247,15 +254,19 @@ async function igLoad(nowMs){
   const seq = ++ig.seq;
   const now = Number(nowMs == null ? Date.now() : nowMs);
   const since = new Date(now - 14 * 86400000).toISOString();
+  const cols = IG_COLS + (ig.fitCols ? IG_FIT_COLS : '');
+  /* the pool in the order the database offers it: best fit first, then oldest */
+  const pool = () => { const q = sb.from('ig_prospects').select(cols).eq('status', 'new'); return (ig.fitCols ? q.order('fit', {ascending: false}) : q).order('id', {ascending: true}).limit(100); };
   const [s, q, sent, people, cNew, cSent, cRep, cSkip, runs] = await Promise.all([
     igRun(() => sb.from('ig_settings').select('*').eq('id', 1).maybeSingle()),
-    igRun(() => sb.from('ig_prospects').select(IG_COLS).eq('status', 'queued').order('id', {ascending: true}).limit(100)),
-    igRun(() => sb.from('ig_prospects').select(IG_COLS).in('status', ['sent', 'replied']).gte('sent_at', since).order('sent_at', {ascending: false}).limit(300)),
-    igRun(() => sb.from('ig_prospects').select(IG_COLS).eq('status', 'new').order('id', {ascending: true}).limit(100)),
+    igRun(() => sb.from('ig_prospects').select(cols).eq('status', 'queued').order('id', {ascending: true}).limit(100)),
+    igRun(() => sb.from('ig_prospects').select(cols).in('status', ['sent', 'replied']).gte('sent_at', since).order('sent_at', {ascending: false}).limit(300)),
+    igRun(pool),
     igCount('new'), igCount('sent'), igCount('replied'), igCount('skipped'),
     igRun(() => sb.from('ig_finder_runs').select('id,day,started_at,terms,status,found,kept,added,note').order('id', {ascending: false}).limit(5)),
   ]);
   if (seq !== ig.seq) return igOk(null);
+  if (ig.fitCols && [q, sent, people].some(x => !x.ok && x.error === IG_NO_FIT)) { ig.fitCols = false; return igLoad(nowMs); }
   ig.loaded = true;
   ig.err = !s.ok ? s.error : !q.ok ? q.error : '';
   ig.settings = s.ok ? (s.data || null) : null;
@@ -474,7 +485,7 @@ function igCard(p, w){
     : `<span class="pill">Not yet: it is ${igEsc(w.their)} for them. Opens at ${igEsc(w.opens)} your time</span>`;
   return `<li class="card ig-card${w.ok ? '' : ' ig-later'}${String(ig.copied) === String(p.id) ? ' ig-copied' : ''}">
     <div class="ig-who"><b>${igEsc(igName(p))}</b> <a class="ig-handle" href="${igEsc(igProfileLink(p))}" target="_blank" rel="noopener noreferrer">@${igEsc(p.handle)}</a>
-      ${sub ? `<span class="ig-sub">${igEsc(sub)}</span>` : ''}${p.note ? `<span class="ig-sub">${igEsc(p.note)}</span>` : ''}</div>
+      ${sub ? `<span class="ig-sub">${igEsc(sub)}</span>` : ''}${p.note ? `<span class="ig-sub">${igEsc(p.note)}</span>` : ''}${String(p.why || '').trim() ? `<span class="ig-sub ig-why">Why: ${igEsc(String(p.why).trim())}</span>` : ''}</div>
     <div class="ig-when">${when}</div>
     <p class="ig-msg">${igEsc(msg)}</p>
     <div class="ig-act">${w.ok ? `
@@ -564,6 +575,7 @@ function igFinderHtml(){
     ${key || !ig.runs.length ? `<p class="ig-hint">It needs your Apify key to search. In Supabase, open Edge Functions, then Secrets, and add one named <span class="fig">APIFY_TOKEN</span>. Paste the key there and nowhere else.</p>` : ''}
     <form onsubmit="igSaveFinder(event);return false">
       <div class="field ig-narrow"><label for="igFinderN">Profiles to read a day (20 to 250)</label><input id="igFinderN" type="number" min="20" max="250" step="10" inputmode="numeric" value="${n}"></div>
+      <p class="ig-hint">The finder ranks people by how clearly they look like an agency owner. It cannot know who will buy.</p>
       <p class="ig-hint">Apify charges for each profile read: about $${igFinderCost(n)} a month at ${n} a day. Most profiles read are not owners, so expect a handful of new people a day.</p>
       <div class="ig-act"><button type="submit" class="btn ghost">Save</button></div>
     </form>

@@ -11,6 +11,7 @@
 .ig-pad p{margin:8px 0 0;color:var(--muted);font-size:var(--fs-small);line-height:1.6}
 .ig-sub{display:block;font-size:var(--fs-min);color:var(--muted);margin-top:2px}
 .section-head .ig-sub{display:inline;margin:0}
+.ig-why{font-style:italic}
 .ig-hint{margin:0;font-size:var(--fs-min);color:var(--muted);line-height:1.65}
 .ig-quiet{color:var(--muted)}
 .ig-note{margin:0;font-size:var(--fs-small);line-height:1.5;font-weight:600}

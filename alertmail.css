@@ -1,0 +1,25 @@
+/* Alerts to your email (alertmail.js): one card. Colours come from the theme's
+   own variables, so it follows light and dark by itself. Built for a thumb:
+   every control is at least 44px tall and nothing needs more than 390px. */
+.am-card{padding:16px 18px;display:flex;flex-direction:column;gap:12px;min-width:0;border-left:4px solid var(--border)}
+.am-card.am-on{border-left-color:var(--green,#0F7B45)}
+.am-title{margin:0;font-size:var(--fs-h3,16px);line-height:1.3}
+.am-form{display:flex;flex-direction:column;gap:12px;min-width:0}
+.am-switch,.am-choice{display:flex;align-items:center;gap:10px;min-height:44px;font-size:var(--fs-base,14px);line-height:1.4;cursor:pointer;min-width:0}
+.am-switch{font-weight:600}
+.am-switch input,.am-choice input{flex:0 0 auto;width:20px;height:20px;margin:0;accent-color:var(--brand)}
+.am-switch span,.am-choice span{min-width:0;overflow-wrap:anywhere}
+.am-field{display:flex;flex-direction:column;min-width:0;max-width:420px}
+.am-field input{width:100%;min-width:0;box-sizing:border-box;min-height:44px}
+.am-scope{margin:0;padding:0;border:0;min-width:0;display:flex;flex-direction:column}
+.am-scope legend{padding:0;margin-bottom:2px;font-size:var(--fs-min,12px);font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+.am-act{display:flex;gap:10px;flex-wrap:wrap}
+.am-act .btn{min-height:44px}
+.am-hint,.am-last{margin:0;font-size:var(--fs-small,13px);color:var(--muted);line-height:1.6;overflow-wrap:anywhere}
+.am-note{margin:0;font-size:var(--fs-small,13px);line-height:1.5;font-weight:600;color:var(--green,#0F7B45);overflow-wrap:anywhere}
+.am-bad,.am-note.am-bad{color:var(--red,#C0291A)}
+.am-switch input:focus-visible,.am-choice input:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
+@media (max-width:420px){
+  .am-card{padding:14px}
+  .am-act .btn{width:100%}
+}
