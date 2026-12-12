@@ -24,15 +24,29 @@ const SUPA_URL = 'https://zjbxnkpktbghhudjbxhk.supabase.co';
 const SUPA_KEY = 'sb_publishable_WV4FANV2hNsmbzK3DbiLFg_9bjiB8Z1';
 const HUB_URL = 'https://aviance.store/';
 
-/* Where a scan page opens: 'window' (its own small unfocused window;
-   Facebook stops drawing feeds in hidden tabs) or 'tab' (a background tab). */
-const SCAN_SURFACE = 'window';
+/* Where a scan page opens: 'tab' (a background tab in the window already open,
+   which never comes in front of anything) or 'window' (its own small unfocused
+   window). A background tab is the quiet one and is what we use.
+
+   Chrome tells a page when it is in the background, and Facebook then stops
+   loading the feed: measured on the live site, six scrolls while the page
+   believed it was hidden added no posts at all, and the same six scrolls
+   believing it was visible took the feed from 6 posts to 20. awake.js keeps
+   the ONE page we open believing it is on screen, which is what makes reading
+   from a background tab work. */
+const SCAN_SURFACE = 'tab';
 const SCAN_WINDOW = {width: 480, height: 800, left: 0, top: 0};
 
-const FB_FEED_URL = 'https://www.facebook.com/groups/feed/';
+/* The marker that tells awake.js this is our page and not one of his. */
+const SP_AWAKE = '#avsawake';
+const FB_FEED_URL = 'https://www.facebook.com/groups/feed/' + SP_AWAKE;
 const SP_MIN_INTERVAL = 20, SP_DEFAULT_INTERVAL = 30, SP_MAX_INTERVAL = 1440;   /* minutes */
 const SP_JITTER_MS = 4 * 60 * 1000;
-const SP_DEFAULT_EXTRA = 2, SP_MAX_EXTRA = 6;
+const SP_DEFAULT_EXTRA = 8, SP_MAX_EXTRA = 12;
+/* Every 6 hours, read the owner's list of groups. The feed only shows the groups that
+   posted lately, so without this a quiet group is never known about and never visited. */
+const SP_JOINS_URL = 'https://www.facebook.com/groups/joins/' + SP_AWAKE;
+const SP_JOINS_EVERY_MS = 6 * 3600 * 1000;
 const SP_PAGE_TIMEOUT_MS = 75 * 1000;
 const SP_GAP_MIN_MS = 20 * 1000, SP_GAP_MAX_MS = 40 * 1000;
 const SP_SCAN_STALE_MS = 10 * 60 * 1000;      /* a scan older than this is dead */
@@ -112,7 +126,7 @@ function spCapKeys(keys, cap){
   return out.reverse();
 }
 function spGroupUrl(id){
-  return SP_GROUP_ID_RE.test(String(id || '')) ? 'https://www.facebook.com/groups/' + id + '/?sorting_setting=CHRONOLOGICAL' : '';
+  return SP_GROUP_ID_RE.test(String(id || '')) ? 'https://www.facebook.com/groups/' + id + '/?sorting_setting=CHRONOLOGICAL' + SP_AWAKE : '';
 }
 /* Which single groups get a direct look this time: the ones looked at
    longest ago (never looked at first). groups = {id: {name, seenAt, lastDirect}}. */
@@ -136,6 +150,18 @@ function spNoteGroups(groups, posts, nowMs){
   const out = {};
   for (const id of ids) out[id] = g[id];
   return out;
+}
+/* The groups list read off /groups/joins/ -> the same shape spNoteGroups keeps.
+   A group already known keeps when it was last looked at directly. */
+function spNoteList(groups, list, nowMs){
+  const g = Object.assign({}, groups && typeof groups === 'object' ? groups : {});
+  for (const item of Array.isArray(list) ? list.slice(0, 300) : []) {
+    const id = String(item && item.id || '');
+    if (!SP_GROUP_ID_RE.test(id)) continue;
+    const had = g[id] || {name: '', seenAt: 0, lastDirect: 0};
+    g[id] = {name: String(item.name || had.name || '').slice(0, 200), seenAt: nowMs, lastDirect: Number(had.lastDirect) || 0};
+  }
+  return g;
 }
 /* One post as it came from scan.js -> plain strings, or null. */
 function spCleanPost(p){
@@ -217,7 +243,11 @@ function spScanNote(pages){
       : p.feed_found ? 'feed was empty' : 'feed did not load';
     if (!problems.includes(why)) problems.push(why);
   }
-  if (!problems.length) return 'ok';
+  if (!problems.length) {
+    /* every page read fine. Say so when they were read while out of sight: that is
+       awake.js doing its job, and the day it stops this line goes away. */
+    return list.every(p => p.visibility === 'hidden') ? 'ok (read in the background)' : 'ok';
+  }
   return (problems.join('; ') + ' (' + good + ' of ' + list.length + ' pages read)').slice(0, 200);
 }
 
@@ -299,7 +329,7 @@ async function spSignIn(email, password){
   }
   const auth = res.ok ? spAuthFrom(j, Date.now()) : null;
   if (!auth) {
-    return {ok: false, error: res.status === 400 || res.status === 401 ? 'That email and password did not match.' : res.status === 429 ? 'Too many tries. Wait a minute and try again.' : 'The hub did not accept the sign-in (' + res.status + ').'};
+    return {ok: false, error: res.status === 400 || res.status === 401 ? 'That email and password did not match. Use the same ones you sign in with at aviance.store.' : res.status === 429 ? 'Too many tries. Wait a minute and try again.' : 'The hub did not accept the sign-in (' + res.status + ').'};
   }
   if (!auth.email) auth.email = mail.slice(0, 200);
   await stSet({auth, signedOutNotified: false});
@@ -463,15 +493,15 @@ async function spOpenPage(scan){
   scan.pageOpenedAt = Date.now();
   await stSet({scan});
   await chrome.alarms.create(ALARM_STEP, {when: Date.now() + SP_PAGE_TIMEOUT_MS});
-  if (scan.tabId != null) spKick(scan.tabId, scan.token, 0);
+  if (scan.tabId != null) spKick(scan.tabId, scan.token, 0, (scan.queue[scan.idx] || {}).mode);
 }
 
 /* Tell scan.js in OUR page to start. It may not be listening yet, so try
    again for a few seconds; it ignores a second start. */
-function spKick(tabId, token, tries){
-  chrome.tabs.sendMessage(tabId, {type: 'aviance-scan-start', token}).then(
-    ack => { if (!(ack && ack.ok) && tries < 12) setTimeout(() => spKick(tabId, token, tries + 1), 1000); },
-    () => { if (tries < 12) setTimeout(() => spKick(tabId, token, tries + 1), 1000); }
+function spKick(tabId, token, tries, mode){
+  chrome.tabs.sendMessage(tabId, {type: 'aviance-scan-start', token, mode: mode || 'feed'}).then(
+    ack => { if (!(ack && ack.ok) && tries < 12) setTimeout(() => spKick(tabId, token, tries + 1, mode), 1000); },
+    () => { if (tries < 12) setTimeout(() => spKick(tabId, token, tries + 1, mode), 1000); }
   );
 }
 
@@ -499,8 +529,12 @@ function spScanStart(why){
     const token = Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join('');
     const scan = {
       token, why: String(why || 'alarm'), startedAt: now, idx: 0, phase: 'page', pages: [], posts: [],
-      extra: s.extra_groups, queue: [{url: FB_FEED_URL, group_id: ''}]      /* single groups are added once the feed is read */
+      extra: s.extra_groups, queue: []      /* single groups are added once the feed is read */
     };
+    /* the groups list, when it has never been read or was read over 6 hours ago */
+    const joinsAt = Number(await stGet('joinsAt', 0)) || 0;
+    if (now - joinsAt > SP_JOINS_EVERY_MS) scan.queue.push({url: SP_JOINS_URL, group_id: '', mode: 'joins'});
+    scan.queue.push({url: FB_FEED_URL, group_id: '', mode: 'feed'});
     await spOpenPage(scan);
     return {ok: true, words: 'Scanning now.'};
   });
@@ -522,8 +556,13 @@ async function spPageDone(scan, res){
   });
   scan.posts = scan.posts.concat(posts).slice(0, 900);
   const stop = scan.pages[scan.pages.length - 1].signed_out;
-  const groups = spNoteGroups(await stGet('groups', {}), posts, Date.now());
-  if (scan.idx === 0 && !stop) {                    /* the feed is read: now pick the single groups for a direct look */
+  let groups = spNoteGroups(await stGet('groups', {}), posts, Date.now());
+  if ((scan.queue[scan.idx] || {}).mode === 'joins') {
+    groups = spNoteList(groups, r.groups, Date.now());
+    if (!stop) await stSet({joinsAt: Date.now()});
+    scan.pages[scan.pages.length - 1].groups = Object.keys(groups).length;
+  }
+  if ((scan.queue[scan.idx] || {}).mode === 'feed' && !stop) {   /* the feed is read: now pick the single groups for a direct look */
     for (const id of spPickGroups(groups, scan.extra)) {
       groups[id].lastDirect = Date.now();
       scan.queue.push({url: spGroupUrl(id), group_id: id});

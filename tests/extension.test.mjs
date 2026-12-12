@@ -24,7 +24,7 @@ const plain = v => JSON.parse(JSON.stringify(v));   /* objects made inside node:
 
 function fakeChrome(opts = {}){
   const store = Object.assign({}, opts.store || {});
-  const log = {alarms: {}, notes: [], cleared: [], windows: [], closedWindows: [], closedTabs: [], sent: [], tabsCreated: [], tabsUpdated: [], winFocus: [], storageSets: []};
+  const log = {alarms: {}, notes: [], cleared: [], windows: [], closedWindows: [], closedTabs: [], sent: [], tabsCreated: [], tabsUpdated: [], winFocus: [], storageSets: [], opened: [], closed: []};
   const ev = () => { const fns = []; return {addListener: f => fns.push(f), fns}; };
   let nextId = 100;
   const chrome = {
@@ -50,14 +50,14 @@ function fakeChrome(opts = {}){
     tabs: {
       query: async q => (opts.tabs || []).filter(t => !q.url || t.url.startsWith(q.url.replace(/\*$/, ''))),
       sendMessage: async (tabId, m) => { log.sent.push({to: tabId, m}); return {ok: true}; },
-      create: async o => { const t = {id: nextId++, url: o.url}; log.tabsCreated.push(o); return t; },
+      create: async o => { const t = {id: nextId++, url: o.url}; log.tabsCreated.push(o); log.opened.push(Object.assign({tabId: t.id}, o)); return t; },
       update: async (id, o) => { log.tabsUpdated.push({id, o}); },
-      remove: async id => { log.closedTabs.push(id); },
+      remove: async id => { log.closedTabs.push(id); log.closed.push(id); },
       onUpdated: ev(),
     },
     windows: {
-      create: async o => { const w = {id: nextId++, tabs: [{id: nextId++}]}; log.windows.push(Object.assign({windowId: w.id, tabId: w.tabs[0].id}, o)); return w; },
-      remove: async id => { log.closedWindows.push(id); },
+      create: async o => { const w = {id: nextId++, tabs: [{id: nextId++}]}; const rec = Object.assign({windowId: w.id, tabId: w.tabs[0].id}, o); log.windows.push(rec); log.opened.push(rec); return w; },
+      remove: async id => { log.closedWindows.push(id); log.closed.push(id); },
       update: async (id, o) => { log.winFocus.push({id, o}); },
     },
   };
@@ -136,10 +136,15 @@ test('manifest: MV3, named, and only the allowed permissions and sites', () => {
 test('manifest: classic service worker, one content script only on facebook.com, strict CSP', () => {
   assert.equal(MANIFEST.background.service_worker, 'background.js');
   assert.equal(MANIFEST.background.type, undefined, 'classic worker so importScripts works');
-  assert.equal(MANIFEST.content_scripts.length, 1);
-  assert.deepEqual(MANIFEST.content_scripts[0].matches, ['https://www.facebook.com/*']);
-  assert.deepEqual(MANIFEST.content_scripts[0].js, ['scan.js']);
-  assert.notEqual(MANIFEST.content_scripts[0].all_frames, true);
+  assert.equal(MANIFEST.content_scripts.length, 2);
+  for (const cs of MANIFEST.content_scripts) {
+    assert.deepEqual(cs.matches, ['https://www.facebook.com/*']);
+    assert.notEqual(cs.all_frames, true);
+  }
+  const awake = MANIFEST.content_scripts.find(c => c.js[0] === 'awake.js');
+  assert.equal(awake.world, 'MAIN', 'only the page\'s own world can see it');
+  assert.equal(awake.run_at, 'document_start', 'before Facebook reads its visibility');
+  assert.deepEqual(MANIFEST.content_scripts.find(c => c.js[0] === 'scan.js').js, ['scan.js']);
   const csp = MANIFEST.content_security_policy.extension_pages;
   assert.match(csp, /default-src 'none'/);
   assert.match(csp, /script-src 'self'(;|$)/);
@@ -397,15 +402,15 @@ test('interval is clamped to at least 20 minutes and the next scan lands inside 
     assert.ok(gap >= 20000 && gap < 40000);
   }
   assert.ok(seen.size > 50, 'not clockwork');
-  assert.equal(spClampExtra(undefined), 2);
+  assert.equal(spClampExtra(undefined), 8);
   assert.equal(spClampExtra(0), 0);
-  assert.equal(spClampExtra(50), 6);
+  assert.equal(spClampExtra(50), 12);
   assert.equal(spClampExtra(-1), 0);
 });
 
 test('settings row is read defensively', () => {
   const {spSettingsFrom} = loadBg().ctx;
-  assert.deepEqual(plain(spSettingsFrom(undefined)), {enabled: true, interval_minutes: 30, extra_groups: 2, replies: {}});
+  assert.deepEqual(plain(spSettingsFrom(undefined)), {enabled: true, interval_minutes: 30, extra_groups: 8, replies: {}});
   const s = spSettingsFrom({enabled: false, interval_minutes: 3, extra_groups: 1, replies: {ask: 'Hi {name}', n: 5}});
   assert.equal(s.enabled, false); assert.equal(s.interval_minutes, 20); assert.equal(s.extra_groups, 1);
   assert.deepEqual(plain(s.replies), {ask: 'Hi {name}'});
@@ -430,7 +435,7 @@ test('group rotation: least recently visited first, and addresses are built only
   assert.deepEqual([...spPickGroups(groups, 2)], ['222', 'cc.d-e']);
   assert.deepEqual([...spPickGroups(groups, 0)], []);
   assert.deepEqual([...spPickGroups({}, 2)], []);
-  assert.equal(spGroupUrl('111'), 'https://www.facebook.com/groups/111/?sorting_setting=CHRONOLOGICAL');
+  assert.equal(spGroupUrl('111'), 'https://www.facebook.com/groups/111/?sorting_setting=CHRONOLOGICAL#avsawake');
   assert.equal(spGroupUrl('../../messages'), '');
   assert.equal(spGroupUrl('a?b=c'), '');
   const now = 40 * 86400000;
@@ -499,7 +504,7 @@ test('the 10-minute rule: old rows are never shown', () => {
 });
 
 test('alerts: the first run only marks the place; nothing is shown', async () => {
-  const b = loadBg({store: {auth: AUTH()}, routes: {'/rest/v1/owner_alerts': [{id: 412}]}});
+  const b = loadBg({store: {auth: AUTH(), joinsAt: Date.now()}, routes: {'/rest/v1/owner_alerts': [{id: 412}]}});
   await b.ctx.spAlertsTick();
   assert.equal(b.store.alertsLastId, 412);
   assert.equal(b.log.notes.length, 0);
@@ -516,7 +521,7 @@ test('alerts: fresh rows pop up, stale rows only move the marker', async () => {
     {id: 6, kind: 'fb_lead', text: 'Maria Lopez is asking for clients\nStaffing Agency Owners USA', link: '#outreach', created_at: fresh},
     {id: 7, kind: 'pilot_won', text: 'Pilot sold', link: 'javascript:alert(1)', created_at: fresh},
   ];
-  const b = loadBg({store: {auth: AUTH(), alertsLastId: 4}, routes: {'/rest/v1/owner_alerts': c => c.url.includes('id=gt.4&') ? rows : []}});
+  const b = loadBg({store: {auth: AUTH(), joinsAt: Date.now(), alertsLastId: 4}, routes: {'/rest/v1/owner_alerts': c => c.url.includes('id=gt.4&') ? rows : []}});
   const r = await b.ctx.spAlertsTick();
   assert.equal(r.shown, 2);
   assert.equal(b.store.alertsLastId, 7);
@@ -532,7 +537,7 @@ test('alerts: fresh rows pop up, stale rows only move the marker', async () => {
 
 test('alerts: with the hub open in a tab nothing pops up, the marker still moves', async () => {
   const fresh = new Date(Date.now() - 5000).toISOString();
-  const b = loadBg({store: {auth: AUTH(), alertsLastId: 1}, tabs: [{id: 3, windowId: 1, url: 'https://aviance.store/#live'}],
+  const b = loadBg({store: {auth: AUTH(), joinsAt: Date.now(), alertsLastId: 1}, tabs: [{id: 3, windowId: 1, url: 'https://aviance.store/#live'}],
     routes: {'/rest/v1/owner_alerts': [{id: 2, kind: 'fb_lead', text: 'x', link: '#a', created_at: fresh}]}});
   await b.ctx.spAlertsTick();
   assert.equal(b.log.notes.length, 0);
@@ -542,7 +547,7 @@ test('alerts: with the hub open in a tab nothing pops up, the marker still moves
 test('alerts: a long backlog is walked through in one go, and nothing happens signed out', async () => {
   const stale = new Date(Date.now() - 3600000).toISOString();
   const all = Array.from({length: 45}, (_, i) => ({id: i + 1, kind: 'k', text: 't', link: '', created_at: stale}));
-  const b = loadBg({store: {auth: AUTH(), alertsLastId: 0}, routes: {'/rest/v1/owner_alerts': c => {
+  const b = loadBg({store: {auth: AUTH(), joinsAt: Date.now(), alertsLastId: 0}, routes: {'/rest/v1/owner_alerts': c => {
     const gt = Number(/id=gt\.(\d+)/.exec(c.url)[1]); return all.filter(r => r.id > gt).slice(0, 20); }}});
   await b.ctx.spAlertsTick();
   assert.equal(b.store.alertsLastId, 45);
@@ -625,7 +630,7 @@ test('token is refreshed when under 5 minutes remain', async () => {
 
 test('a 401 gets one refresh and one retry', async () => {
   let n = 0;
-  const b = loadBg({store: {auth: AUTH()}, routes: {
+  const b = loadBg({store: {auth: AUTH(), joinsAt: Date.now()}, routes: {
     'grant_type=refresh_token': {access_token: 'tok-2', refresh_token: 'ref-2', expires_in: 3600},
     '/rest/v1/fb_settings': c => c.headers.Authorization === 'Bearer tok-2' ? [SETTINGS_ROW] : (n++, {status: 401, json: {}}),
   }});
@@ -650,7 +655,7 @@ test('when the refresh is refused: signed out, and told once', async () => {
 });
 
 test('sign out clears the session and does not nag', async () => {
-  const b = loadBg({store: {auth: AUTH(), alertsLastId: 9}, routes: {'/auth/v1/logout': {status: 204, json: null}}});
+  const b = loadBg({store: {auth: AUTH(), joinsAt: Date.now(), alertsLastId: 9}, routes: {'/auth/v1/logout': {status: 204, json: null}}});
   await b.ctx.spSignOut();
   assert.equal(b.store.auth, undefined); assert.equal(b.store.alertsLastId, undefined);
   assert.equal(b.log.notes.length, 0);
@@ -671,17 +676,16 @@ const reportFrom = (b, posts, more = {}) => {
     visibility: 'visible', signed_out: false, feed_found: true, posts}, more), {id: 'ext-id', tab: {id: scan.tabId}}, () => {});
 };
 
-test('a scan: small unfocused window, read, close, wait, next group, then one report to the hub', async () => {
-  const b = loadBg({store: {auth: AUTH(), groups: {'777': {name: 'Group 777', seenAt: Date.now(), lastDirect: 0}, '111': {name: 'Group 111', seenAt: Date.now(), lastDirect: 5}}},
+test('a scan: quiet background tab, read, close, wait, next group, then one report to the hub', async () => {
+  const b = loadBg({store: {auth: AUTH(), joinsAt: Date.now(), groups: {'777': {name: 'Group 777', seenAt: Date.now(), lastDirect: 0}, '111': {name: 'Group 111', seenAt: Date.now(), lastDirect: 5}}},
     routes: scanRoutes({'/rest/v1/fb_settings': [{...SETTINGS_ROW, extra_groups: 1}]})});
   const r = await b.ctx.spScanStart('manual');
   assert.equal(r.ok, true);
-  assert.equal(b.log.windows.length, 1);
-  const w = b.log.windows[0];
-  assert.equal(w.url, 'https://www.facebook.com/groups/feed/');
-  assert.equal(w.type, 'popup'); assert.equal(w.focused, false); assert.equal(w.width, 480); assert.equal(w.height, 800);
-  assert.ok(Number.isFinite(w.left) && Number.isFinite(w.top));
-  assert.equal(b.k('SCAN_SURFACE'), 'window');
+  assert.equal(b.log.opened.length, 1);
+  const w = b.log.opened[0];
+  assert.equal(w.url, 'https://www.facebook.com/groups/feed/#avsawake', 'the marker awake.js looks for');
+  assert.equal(w.active, false, 'it never comes in front of what he is doing');
+  assert.equal(b.k('SCAN_SURFACE'), 'tab');
   assert.ok(b.log.alarms['spot-step'].when - Date.now() > 70000 && b.log.alarms['spot-step'].when - Date.now() <= 75000, '75 s timeout');
   await tick();
   const start = b.log.sent.find(s => s.to === w.tabId);
@@ -691,7 +695,7 @@ test('a scan: small unfocused window, read, close, wait, next group, then one re
 
   assert.equal(reportFrom(b, [POST('111', '5', 'Ann Lee', ASK), POST('111', '6', 'Bob Roe', CHAT)]), true);
   await tick();
-  assert.deepEqual(b.log.closedWindows, [w.windowId]);
+  assert.deepEqual(b.log.closed, [w.tabId], 'the tab it opened is closed again');
   assert.equal(b.store.scan.phase, 'gap');
   const gap = b.log.alarms['spot-step'].when - Date.now();
   assert.ok(gap > 19000 && gap <= 40000, 'waits 20–40 s between pages');
@@ -701,8 +705,8 @@ test('a scan: small unfocused window, read, close, wait, next group, then one re
 
   b.chrome.alarms.onAlarm.fns[0]({name: 'spot-step'});
   await tick();
-  assert.equal(b.log.windows.length, 2);
-  assert.equal(b.log.windows[1].url, 'https://www.facebook.com/groups/777/?sorting_setting=CHRONOLOGICAL');
+  assert.equal(b.log.opened.length, 2);
+  assert.equal(b.log.opened[1].url, 'https://www.facebook.com/groups/777/?sorting_setting=CHRONOLOGICAL#avsawake');
   reportFrom(b, [POST('777', '8', 'Cy Poe', ASK + ' Thanks!'), POST('111', '5', 'Ann Lee', ASK)]);
   await tick();
 
@@ -722,14 +726,14 @@ test('a scan: small unfocused window, read, close, wait, next group, then one re
   assert.equal(rep[0].body.p_posts[0].post_url, '');
   assert.equal(b.store.scan, undefined);
   assert.equal(b.store.seenKeys.length, 2);
-  assert.equal(b.log.closedWindows.length, 2);
+  assert.equal(b.log.closed.length, 2);
   assert.equal(b.log.alarms['spot-step'], undefined);
   assert.deepEqual({...b.store.lastScan, at: 0}, {at: 0, note: 'ok', seen: 3, matched: 2, added: 2, known: 0, reported: true, pages: 2});
   assert.ok(b.store.groups['777'].lastDirect > 0);
 });
 
 test('the same post is never sent twice, and an empty scan still reports', async () => {
-  const b = loadBg({store: {auth: AUTH()}, routes: scanRoutes()});
+  const b = loadBg({store: {auth: AUTH(), joinsAt: Date.now()}, routes: scanRoutes()});
   await b.ctx.spScanStart('alarm');
   reportFrom(b, [POST('111', '5', 'Ann Lee', ASK)]);
   await tick();
@@ -744,10 +748,10 @@ test('the same post is never sent twice, and an empty scan still reports', async
 });
 
 test('never two scans at once; a report from any other tab or with a wrong token is ignored', async () => {
-  const b = loadBg({store: {auth: AUTH()}, routes: scanRoutes()});
+  const b = loadBg({store: {auth: AUTH(), joinsAt: Date.now()}, routes: scanRoutes()});
   const [r1, r2] = await Promise.all([b.ctx.spScanStart('alarm'), b.ctx.spScanStart('manual')]);
   assert.equal(r1.ok, true); assert.equal(r2.ok, false); assert.equal(r2.why, 'busy');
-  assert.equal(b.log.windows.length, 1);
+  assert.equal(b.log.opened.length, 1);
   const scan = b.store.scan;
   const send = (msg, sender) => b.chrome.runtime.onMessage.fns[0](msg, sender, () => {});
   send({type: 'aviance-scan-report', token: scan.token, posts: [POST('1', '2', 'X', ASK)]}, {id: 'ext-id', tab: {id: 99999}});
@@ -755,18 +759,18 @@ test('never two scans at once; a report from any other tab or with a wrong token
   send({type: 'aviance-scan-report', token: scan.token, posts: []}, {id: 'someone-else', tab: {id: scan.tabId}});
   await tick();
   assert.equal(b.store.scan.pages.length, 0);
-  assert.equal(b.log.closedWindows.length, 0);
+  assert.equal(b.log.closed.length, 0);
 });
 
 test('a Facebook page can never drive the popup-only commands', async () => {
-  const b = loadBg({store: {auth: AUTH()}, routes: scanRoutes()});
+  const b = loadBg({store: {auth: AUTH(), joinsAt: Date.now()}, routes: scanRoutes()});
   const fromPage = {id: 'ext-id', tab: {id: 5}, url: 'https://www.facebook.com/groups/feed/', origin: 'https://www.facebook.com'};
   for (const type of ['sp-signout', 'sp-scan-now', 'sp-status', 'sp-signin'])
     assert.equal(b.chrome.runtime.onMessage.fns[0]({type, email: 'a', password: 'b'}, fromPage, () => { throw new Error('answered a page'); }), undefined);
   assert.equal(b.chrome.runtime.onMessage.fns[0]({type: 'sp-signout'}, {id: 'ext-id', tab: {id: 5}}, () => {}), undefined, 'no address, no service');
   assert.equal(b.chrome.runtime.onMessage.fns[0]({type: 'sp-signout'}, {id: 'other', url: 'chrome-extension://ext-id/popup.html'}, () => {}), undefined);
   await tick();
-  assert.ok(b.store.auth); assert.equal(b.log.windows.length, 0); assert.equal(b.calls.length, 0);
+  assert.ok(b.store.auth); assert.equal(b.log.opened.length, 0); assert.equal(b.calls.length, 0);
   let status = null;
   assert.equal(b.chrome.runtime.onMessage.fns[0]({type: 'sp-status', fresh: false}, {id: 'ext-id', url: 'chrome-extension://ext-id/popup.html'}, s => { status = s; }), true);
   await tick();
@@ -775,23 +779,23 @@ test('a Facebook page can never drive the popup-only commands', async () => {
 });
 
 test('turned off in the hub: no Facebook page is opened', async () => {
-  const b = loadBg({store: {auth: AUTH()}, routes: scanRoutes({'/rest/v1/fb_settings': [{...SETTINGS_ROW, enabled: false}]})});
+  const b = loadBg({store: {auth: AUTH(), joinsAt: Date.now()}, routes: scanRoutes({'/rest/v1/fb_settings': [{...SETTINGS_ROW, enabled: false}]})});
   const r = await b.ctx.spScanStart('alarm');
   assert.equal(r.why, 'off');
-  assert.equal(b.log.windows.length, 0);
+  assert.equal(b.log.opened.length, 0);
   assert.equal(b.calls.filter(c => c.url.includes('fb_report')).length, 0);
   const out = loadBg({routes: scanRoutes()});
   assert.equal((await out.ctx.spScanStart('alarm')).why, 'signed-out');
-  assert.equal(out.log.windows.length, 0);
+  assert.equal(out.log.opened.length, 0);
 });
 
 test('settings: last known values are used when the hub cannot be reached', async () => {
-  const b = loadBg({store: {auth: AUTH(), settings: {enabled: true, interval_minutes: 45, extra_groups: 0, replies: {}}}, routes: {'/rest/v1/fb_settings': 'offline'}});
+  const b = loadBg({store: {auth: AUTH(), joinsAt: Date.now(), settings: {enabled: true, interval_minutes: 45, extra_groups: 0, replies: {}}}, routes: {'/rest/v1/fb_settings': 'offline'}});
   const s = await b.ctx.spLoadSettings();
   assert.equal(s.interval_minutes, 45);
-  const never = loadBg({store: {auth: AUTH()}, routes: {'/rest/v1/fb_settings': 'offline'}});
+  const never = loadBg({store: {auth: AUTH(), joinsAt: Date.now()}, routes: {'/rest/v1/fb_settings': 'offline'}});
   const r = await never.ctx.spScanStart('alarm');
-  assert.equal(r.why, 'offline'); assert.equal(never.log.windows.length, 0);
+  assert.equal(r.why, 'offline'); assert.equal(never.log.opened.length, 0);
 });
 
 test('self-check failing or the brain missing: nothing is scanned and the popup is told', async () => {
@@ -799,7 +803,7 @@ test('self-check failing or the brain missing: nothing is scanned and the popup 
     const b = loadBg({brain, store: {auth: AUTH()}, routes: scanRoutes()});
     const r = await b.ctx.spScanStart('alarm');
     assert.equal(r.ok, false); assert.equal(r.why, 'self-check');
-    assert.equal(b.log.windows.length, 0);
+    assert.equal(b.log.opened.length, 0);
     const st = await b.ctx.spStatus(false);
     assert.equal(st.brain.ok, false); assert.ok(st.brain.failed.length >= 1);
     const rep = b.calls.filter(c => c.url.includes('fb_report'));
@@ -809,31 +813,31 @@ test('self-check failing or the brain missing: nothing is scanned and the popup 
 });
 
 test('signed out of Facebook: said in the note, no further pages opened', async () => {
-  const b = loadBg({store: {auth: AUTH(), groups: {'777': {name: 'G', seenAt: Date.now(), lastDirect: 0}}}, routes: scanRoutes({'/rest/v1/fb_settings': [{...SETTINGS_ROW, extra_groups: 2}]})});
+  const b = loadBg({store: {auth: AUTH(), joinsAt: Date.now(), groups: {'777': {name: 'G', seenAt: Date.now(), lastDirect: 0}}}, routes: scanRoutes({'/rest/v1/fb_settings': [{...SETTINGS_ROW, extra_groups: 2}]})});
   await b.ctx.spScanStart('alarm');
   reportFrom(b, [], {signed_out: true, feed_found: false, url: 'https://www.facebook.com/login/?next=x'});
   await tick();
-  assert.equal(b.log.windows.length, 1);
+  assert.equal(b.log.opened.length, 1);
   const rep = b.calls.find(c => c.url.includes('fb_report'));
   assert.deepEqual(rep.body, {p_posts: [], p_scan: {seen: 0, matched: 0, note: 'signed out of Facebook'}});
 });
 
 test('a hidden page that read nothing is named in the note; a silent page is closed at the timeout', async () => {
-  const b = loadBg({store: {auth: AUTH()}, routes: scanRoutes()});
+  const b = loadBg({store: {auth: AUTH(), joinsAt: Date.now()}, routes: scanRoutes()});
   await b.ctx.spScanStart('alarm');
   reportFrom(b, [], {visibility: 'hidden', feed_found: false});
   await tick();
   assert.equal(b.calls.find(c => c.url.includes('fb_report')).body.p_scan.note, 'feed did not load (tab hidden) (0 of 1 pages read)');
 
-  const t = loadBg({store: {auth: AUTH()}, routes: scanRoutes()});
+  const t = loadBg({store: {auth: AUTH(), joinsAt: Date.now()}, routes: scanRoutes()});
   await t.ctx.spScanStart('alarm');
   t.chrome.alarms.onAlarm.fns[0]({name: 'spot-step'});          /* too early: nothing happens */
   await tick();
-  assert.equal(t.log.closedWindows.length, 0);
+  assert.equal(t.log.closed.length, 0);
   t.store.scan.pageOpenedAt = Date.now() - 76000;
   t.chrome.alarms.onAlarm.fns[0]({name: 'spot-step'});
   await tick();
-  assert.equal(t.log.closedWindows.length, 1);
+  assert.equal(t.log.closed.length, 1);
   assert.equal(t.calls.find(c => c.url.includes('fb_report')).body.p_scan.note, 'page did not answer in time (0 of 1 pages read)');
   assert.equal(t.store.scan, undefined);
 });
@@ -851,7 +855,7 @@ test('a scan cut short by a restart is wrapped up from storage', async () => {
 
 test('at most 50 posts per report; unsent ones are not marked as sent; a failed report marks nothing', async () => {
   const many = Array.from({length: 60}, (_, i) => POST('111', String(1000 + i), 'Person ' + i, 'Number ' + i + ': ' + ASK));
-  const b = loadBg({store: {auth: AUTH()}, routes: scanRoutes()});
+  const b = loadBg({store: {auth: AUTH(), joinsAt: Date.now()}, routes: scanRoutes()});
   await b.ctx.spScanStart('alarm');
   reportFrom(b, many);
   await tick();
@@ -860,7 +864,7 @@ test('at most 50 posts per report; unsent ones are not marked as sent; a failed 
   assert.deepEqual(rep.body.p_scan, {seen: 60, matched: 60, note: 'ok'});
   assert.equal(b.store.seenKeys.length, 50);
 
-  const f = loadBg({store: {auth: AUTH()}, routes: scanRoutes({'/rest/v1/rpc/fb_report': {status: 500, json: {message: 'boom'}}})});
+  const f = loadBg({store: {auth: AUTH(), joinsAt: Date.now()}, routes: scanRoutes({'/rest/v1/rpc/fb_report': {status: 500, json: {message: 'boom'}}})});
   await f.ctx.spScanStart('alarm');
   reportFrom(f, [POST('111', '5', 'Ann Lee', ASK)]);
   await tick();
@@ -883,12 +887,12 @@ test('the hub\'s own reply wording replaces the built-in one, only for kinds tha
 });
 
 test('a first scan already visits single groups met in the feed, and a post read twice keeps its fuller text', async () => {
-  const b = loadBg({store: {auth: AUTH()}, routes: scanRoutes({'/rest/v1/fb_settings': [{...SETTINGS_ROW, extra_groups: 2}]})});
+  const b = loadBg({store: {auth: AUTH(), joinsAt: Date.now()}, routes: scanRoutes({'/rest/v1/fb_settings': [{...SETTINGS_ROW, extra_groups: 2}]})});
   await b.ctx.spScanStart('alarm');
   reportFrom(b, [POST('111', '5', 'Ann Lee', ASK), POST('222', '6', 'Bob Roe', CHAT), POST('333', '7', 'Cy Poe', CHAT + ' More.')]);
   await tick();
-  assert.deepEqual(b.store.scan.queue.map(q => q.url), ['https://www.facebook.com/groups/feed/',
-    'https://www.facebook.com/groups/111/?sorting_setting=CHRONOLOGICAL', 'https://www.facebook.com/groups/222/?sorting_setting=CHRONOLOGICAL']);
+  assert.deepEqual(b.store.scan.queue.map(q => q.url), ['https://www.facebook.com/groups/feed/#avsawake',
+    'https://www.facebook.com/groups/111/?sorting_setting=CHRONOLOGICAL#avsawake', 'https://www.facebook.com/groups/222/?sorting_setting=CHRONOLOGICAL#avsawake']);
   b.chrome.alarms.onAlarm.fns[0]({name: 'spot-step'}); await tick();
   reportFrom(b, [POST('111', '5', 'Ann Lee', ASK + ' And this is the rest of it, opened with See more.')]); await tick();
   b.chrome.alarms.onAlarm.fns[0]({name: 'spot-step'}); await tick();
@@ -897,7 +901,7 @@ test('a first scan already visits single groups met in the feed, and a post read
   assert.equal(rep.body.p_posts.length, 1);
   assert.ok(rep.body.p_posts[0].text.includes('the rest of it'));
   assert.equal(rep.body.p_scan.seen, 3);
-  assert.equal(b.log.windows.length, 3);
+  assert.equal(b.log.opened.length, 3);
   /* next scan: the group not looked at yet goes first */
   await b.ctx.spScanStart('alarm');
   reportFrom(b, [POST('111', '5', 'Ann Lee', ASK)]); await tick();
@@ -917,7 +921,7 @@ test('what a Facebook page sends is cleaned before it is used', () => {
 });
 
 test('timers: scan alarm reschedules itself with the hub\'s interval; anything long uses chrome.alarms', async () => {
-  const b = loadBg({store: {auth: AUTH()}, routes: scanRoutes({'/rest/v1/fb_settings': [{...SETTINGS_ROW, interval_minutes: 40, enabled: false}]})});
+  const b = loadBg({store: {auth: AUTH(), joinsAt: Date.now()}, routes: scanRoutes({'/rest/v1/fb_settings': [{...SETTINGS_ROW, interval_minutes: 40, enabled: false}]})});
   b.chrome.alarms.onAlarm.fns[0]({name: 'spot-scan'});
   await tick(20);
   const due = b.log.alarms['spot-scan'].when - Date.now();
@@ -935,10 +939,118 @@ test('background never writes to Facebook: it only opens and closes its own page
   const fbCalls = BG.match(/fetch\([^)]*facebook/g) || [];
   assert.equal(fbCalls.length, 0, 'no request is ever made to Facebook from the background');
   assert.ok([...BG.matchAll(/fetch\(([^,]+),/g)].every(m => /^SUPA_URL \+ /.test(m[1].trim())), 'every request goes to the hub database');
-  assert.match(BG, /const SCAN_SURFACE = 'window';/);
+  assert.match(BG, /const SCAN_SURFACE = 'tab';/);
 });
 
 test('with the real spotter-brain.js (when it is there) the self-check passes inside the worker', {skip: !fs.existsSync(new URL('spotter-brain.js', DIR))}, () => {
   const b = loadBg({brain: read('spotter-brain.js')});
   assert.deepEqual({...b.k('SP_BRAIN')}.ok, true, JSON.stringify(b.k('SP_BRAIN')));
+});
+
+/* ---- the groups list: every group is known, not only the loud ones ------ */
+
+test('a fresh install reads the groups list first, and a quiet group still gets its turn', async () => {
+  const b = loadBg({store: {auth: AUTH()}, routes: scanRoutes({'/rest/v1/fb_settings': [{...SETTINGS_ROW, extra_groups: 2}]})});
+  const r = await b.ctx.spScanStart('manual');
+  assert.equal(r.ok, true);
+  /* joinsAt has never been set, so the list comes before the feed */
+  assert.equal(b.log.opened[0].url, 'https://www.facebook.com/groups/joins/#avsawake');
+  await tick();
+  assert.equal(b.log.sent.find(s => s.to === b.log.opened[0].tabId).m.mode, 'joins', 'the page is told to read a list, not posts');
+
+  /* three groups, none of which has ever posted into the feed */
+  reportFrom(b, [], {mode: 'joins', groups: [{id: 'quiet1', name: 'Start A Staffing Biz'}, {id: 'quiet2', name: 'Us staffing'}, {id: 'quiet3', name: 'Healthcare Staffing'}]});
+  await tick();
+  assert.deepEqual(Object.keys(b.store.groups).sort(), ['quiet1', 'quiet2', 'quiet3']);
+  assert.equal(b.store.groups.quiet1.name, 'Start A Staffing Biz');
+  assert.ok(b.store.joinsAt > 0, 'the list is not read again for six hours');
+  assert.equal(b.k('SP_JOINS_EVERY_MS'), 6 * 3600 * 1000);
+
+  /* the feed is next in the queue */
+  assert.equal(b.store.scan.queue[b.store.scan.idx].url, 'https://www.facebook.com/groups/feed/#avsawake');
+  assert.equal(b.store.scan.queue[b.store.scan.idx].mode, 'feed');
+});
+
+test('the groups list is merged, never losing when a group was last visited', () => {
+  const {spNoteList} = loadBg().ctx;
+  const had = {a: {name: 'A', seenAt: 10, lastDirect: 99}};
+  const out = spNoteList(had, [{id: 'a', name: 'A renamed'}, {id: 'b', name: 'B'}, {id: 'bad id!', name: 'x'}, null], 500);
+  assert.equal(out.a.lastDirect, 99, 'a known group keeps its turn in the rotation');
+  assert.equal(out.a.name, 'A renamed');
+  assert.equal(out.a.seenAt, 500);
+  assert.equal(out.b.lastDirect, 0);
+  assert.equal(Object.keys(out).length, 2, 'an unusable id is dropped');
+  assert.deepEqual(Object.keys(spNoteList(undefined, undefined, 1)), []);
+});
+
+test('eight groups a scan by default, twelve at most', () => {
+  const b = loadBg();
+  assert.equal(b.k('SP_DEFAULT_EXTRA'), 8);
+  assert.equal(b.k('SP_MAX_EXTRA'), 12);
+  const groups = {};
+  for (let i = 0; i < 40; i++) groups['g' + i] = {name: 'G' + i, seenAt: 1, lastDirect: i};
+  const pick = b.ctx.spPickGroups(groups, 8);
+  assert.equal(pick.length, 8);
+  assert.deepEqual([...pick], ['g0', 'g1', 'g2', 'g3', 'g4', 'g5', 'g6', 'g7'], 'the ones looked at longest ago');
+  assert.equal(b.ctx.spPickGroups(groups, 40).length, 12, 'never more than twelve in one go');
+});
+
+/* ---- awake.js: the one page we open believes it is on screen ----------- */
+
+const AWAKE = read('awake.js');
+
+function loadAwake(hash){
+  const listeners = {doc: [], win: []};
+  const doc = {
+    visibilityState: 'hidden', hidden: true,
+    hasFocus: () => false,
+    addEventListener: (n, f, c) => listeners.doc.push({n, f, capture: c === true}),
+  };
+  const win = {
+    requestAnimationFrame: fn => { win.rafQueued = fn; return 7; },
+    addEventListener: (n, f, c) => listeners.win.push({n, f, capture: c === true}),
+  };
+  const ctx = {document: doc, window: win, location: {hash}, setTimeout, Date, Object, String, Array};
+  ctx.globalThis = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(AWAKE, ctx, {filename: 'awake.js'});
+  return {ctx, doc, win, listeners};
+}
+
+test('awake.js leaves the pages he opened himself completely alone', () => {
+  for (const hash of ['', '#', '#groups', '#avs', undefined]) {
+    const {doc, listeners} = loadAwake(hash);
+    assert.equal(doc.visibilityState, 'hidden', String(hash));
+    assert.equal(doc.hidden, true);
+    assert.equal(doc.hasFocus(), false);
+    assert.equal(listeners.doc.length + listeners.win.length, 0, 'not one listener is added');
+  }
+});
+
+test('awake.js tells our own scan page it is on screen', () => {
+  const {doc, win, listeners} = loadAwake('#avsawake');
+  assert.equal(doc.visibilityState, 'visible');
+  assert.equal(doc.hidden, false);
+  assert.equal(doc.webkitVisibilityState, 'visible');
+  assert.equal(doc.hasFocus(), true);
+  /* the page's own listeners never hear "you are hidden" */
+  const names = listeners.doc.map(l => l.n);
+  assert.ok(names.includes('visibilitychange') && names.includes('webkitvisibilitychange'));
+  assert.ok(listeners.doc.every(l => l.capture), 'caught before the page\'s own listeners');
+  let stopped = false;
+  listeners.doc[0].f({stopImmediatePropagation: () => { stopped = true; }});
+  assert.equal(stopped, true);
+  assert.ok(listeners.win.map(l => l.n).includes('blur'));
+  /* a frame still arrives, which Chrome would not give a hidden tab */
+  let frames = 0;
+  win.requestAnimationFrame(() => { frames++; });
+  assert.equal(frames, 0, 'not called twice over');
+  return new Promise(done => setTimeout(() => { assert.equal(frames, 1, 'the fallback fires when no frame comes'); done(); }, 80));
+});
+
+test('awake.js reads nothing, sends nothing and asks for no permission', () => {
+  for (const bad of ['fetch(', 'XMLHttpRequest', 'chrome.', 'sendMessage', 'innerText', 'querySelectorAll', 'cookie', 'localStorage', 'eval(']) {
+    assert.ok(!AWAKE.includes(bad), 'awake.js must not contain ' + bad);
+  }
+  assert.ok(AWAKE.includes('avsawake'), 'it keys off the marker and nothing else');
 });
