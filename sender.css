@@ -124,3 +124,16 @@ summary.sn-mailline:focus-visible{outline:2px solid var(--brand);outline-offset:
   .sn-rule>label{padding-top:0}
   .sn-diary li{grid-template-columns:1fr;gap:2px}
 }
+
+/* ---- The row of channels on top of Outreach (reach-channels.js) ---- */
+.oc-switch{display:flex;gap:4px;margin:0 0 16px;padding:4px;border:1px solid var(--border);border-radius:12px;background:var(--surface);overflow-x:auto;scrollbar-width:none}
+.oc-switch::-webkit-scrollbar{display:none}
+.oc-btn{flex:1 0 auto;min-height:40px;padding:8px 16px;border:0;border-radius:9px;background:transparent;color:var(--text);font:inherit;font-weight:600;cursor:pointer;white-space:nowrap}
+.oc-btn:hover{background:var(--surface-2)}
+.oc-btn.on{background:var(--text);color:var(--bg)}
+.oc-btn:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
+.oc-count{display:inline-block;min-width:20px;margin-left:6px;padding:1px 6px;border-radius:999px;background:var(--brand);color:var(--brand-ink);font-size:12px;font-weight:700;text-align:center}
+.oc-alerts{display:grid;gap:16px;max-width:720px}
+.oc-note h3{margin:0 0 8px}
+.oc-note p{margin:0 0 8px;color:var(--text)}
+@media (max-width:760px){.oc-btn{min-height:44px;padding:8px 14px}}

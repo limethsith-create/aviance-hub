@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>Aviance Spotter</title>
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+<header class="top">
+  <img src="icons/icon48.png" width="28" height="28" alt="">
+  <div>
+    <h1>Aviance Spotter</h1>
+    <p id="who" class="muted">Checking…</p>
+  </div>
+</header>
+
+<p id="warn" class="warn" role="alert" hidden></p>
+
+<main id="out" hidden>
+  <form id="form" autocomplete="on" novalidate>
+    <label for="email">Email</label>
+    <input id="email" name="email" type="email" autocomplete="username" spellcheck="false" required>
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required>
+    <button id="signin" class="primary" type="submit">Sign in</button>
+    <p class="muted small">Your hub sign-in. The password is used once to sign in and is not kept.</p>
+  </form>
+</main>
+
+<main id="in" hidden>
+  <dl class="facts">
+    <div class="fact">
+      <dt>Facebook scanning</dt>
+      <dd><span id="onoff" class="pill">…</span> <span class="muted small">set in the hub</span></dd>
+    </div>
+    <div class="fact">
+      <dt>Last scan</dt>
+      <dd><span id="lastWhen">…</span><span id="lastNote" class="sub"></span><span id="lastCounts" class="sub muted"></span></dd>
+    </div>
+    <div class="fact">
+      <dt>Next scan</dt>
+      <dd id="next">…</dd>
+    </div>
+  </dl>
+  <div class="row">
+    <button id="scan" class="primary" type="button">Scan now</button>
+    <button id="signout" class="quiet" type="button">Sign out</button>
+  </div>
+</main>
+
+<p id="msg" class="msg" role="status" aria-live="polite"></p>
+<footer class="muted small">Only scrolls and reads your group feeds. Never posts, comments, likes or messages.</footer>
+<script src="popup.js"></script>
+</body>
+</html>

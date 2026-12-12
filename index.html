@@ -283,7 +283,10 @@ body.dark [style*="background:#0000000f"]{background:rgba(255,255,255,.12)!impor
 <link rel="stylesheet" href="live.css">
 <link rel="stylesheet" href="sender.css">
 <link rel="stylesheet" href="instagram.css">
+<link rel="stylesheet" href="facebook.css">
+<link rel="stylesheet" href="alertmail.css">
 <link rel="stylesheet" href="calfeed.css">
+<link rel="stylesheet" href="phone.css">
 </head>
 <body>
 <!-- Dark, if this device chose it, before anything is painted. -->
@@ -534,8 +537,12 @@ const views={
   monthEnd:{fn:()=>V('viewMonthEnd'),title:'Month end',sub:'Close the months and settle what is owed',back:()=>render('money')},
   ending:{fn:()=>V('viewEnding'),title:'Ending',sub:'Clients on their way out, and the final figure',back:()=>render('money')},
   dataDeletion:{fn:()=>V('viewDataDeletion'),title:'Data deletion',sub:'What goes, and what we keep',back:()=>render('ending')},
-  sender:{fn:()=>V('viewSender'),title:'Outreach',sub:'Cold email from your own inboxes',wide:true,owner:true},
-  instagram:{fn:()=>V('viewInstagram'),title:'Instagram',sub:'Today\'s people to message, by hand',owner:true},
+  /* Outreach is one place with a row of channels on top (reach-channels.js). Each channel is
+     still its own screen, so its timers, its links (#instagram, #facebook) and its tests hold. */
+  sender:{fn:()=>V('ocView','sender'),title:'Outreach',sub:'Cold email from your own inboxes',wide:true,owner:true},
+  instagram:{fn:()=>V('ocView','instagram'),title:'Outreach',sub:'Instagram: today\'s people to message, by hand',wide:true,owner:true},
+  facebook:{fn:()=>V('ocView','facebook'),title:'Outreach',sub:'Facebook: people in your groups asking for clients',wide:true,owner:true},
+  outreachAlerts:{fn:()=>V('ocView','outreachAlerts'),title:'Outreach',sub:'Where your outreach alerts go',wide:true,owner:true},
   live:{fn:()=>V('viewLive'),title:'Live',sub:'Who is on aviance.online right now',owner:true},
   documents:{fn:()=>V('viewDocuments'),title:'Documents',sub:'Everything a client receives, live',owner:true},
   settings:{fn:()=>V('viewSettings'),title:'Settings',sub:'You, the calendar, and how you are paid',owner:true},
@@ -588,7 +595,7 @@ function hubIsClient(){return !!(authUser&&authUser.role==='client');}
 /* Screens that have to re-read when they are opened, rather than showing what
    they held last time. wuOnRender was written for this list and was never in
    it, so Ending and Data deletion showed stale numbers until a reload. */
-const RENDER_HOOKS=['mtOnRender','channelsOnRender','wuOnRender','lvOnRender','ntOnRender','snOnRender','igOnRender'];
+const RENDER_HOOKS=['mtOnRender','channelsOnRender','wuOnRender','lvOnRender','ntOnRender','snOnRender','igOnRender','fbOnRender','ocOnRender'];
 function render(v){
   if(!views[v]||!authUser)return;
   if(!hubAllowed(v))v=hubProspectSeat()?'prospects':'home';
@@ -660,7 +667,7 @@ function parseDeepLink(h){
   if(h==='onboarding'||h==='journey')return {view:'journey'};
   if(h==='alerts'||h==='settings'||/^settings\//.test(h))return {view:'settings'};
   if(h==='inquiries')return {view:'calendar'};
-  if(['calendar','channels','drafts','documents','prospects','sender','instagram','live','money'].includes(h))return {view:h};
+  if(['calendar','channels','drafts','documents','prospects','sender','instagram','facebook','live','money'].includes(h))return {view:h};
   const m=h.match(/^(inquiry|calendar|channels|prospect|people)\/([^/?#&=]+)$/);if(!m)return null;
   let id='';try{id=decodeURIComponent(m[2]);}catch(e){return null;}
   return /^[A-Za-z0-9_.:-]{1,120}$/.test(id)?{view:m[1],id}:null;
@@ -695,7 +702,7 @@ function lvNavToneSafe(){try{return typeof lvNavTone==='function'?lvNavTone():'a
 function navItems(){
   const n=k=>{try{return typeof window[k]==='function'?(window[k]()||''):''}catch(e){return ''}};
   const say=(c,one,many)=>c?c+' '+(String(c)==='1'?one:many):'';
-  const snd=n('snNavCount'),igq=n('igNavCount'),needs=n('dgNavCount'),cal=n('mtNavCount'),dr=n('drCount'),ch=n('chvNavCount'),late=n('jyLateCount'),money=n('moNavCount');
+  const oc=n('ocNavCount'),needs=n('dgNavCount'),cal=n('mtNavCount'),dr=n('drCount'),ch=n('chvNavCount'),late=n('jyLateCount'),money=n('moNavCount');
   return [
     {view:'home',icon:I.activity,label:'Today',badge:needs,tone:'red',badgeTitle:say(needs,'thing needs you','things need you'),also:['friday','requests','work','team']},
     {view:'calendar',icon:I.calendar,label:'Calendar',badge:cal,tone:'amber',badgeTitle:say(cal,'call needs an outcome','calls need an outcome'),also:['meeting','noShows','funnel']},
@@ -703,8 +710,7 @@ function navItems(){
     {view:'clients',icon:I.clients,label:'Clients',badge:'',also:['client','needsYou','clientPeople','onboarding','onboardingClient']},
     {view:'channels',icon:I.chat,label:'Channels',badge:ch,tone:'red',badgeTitle:ch?ch+' unread':''},
     {view:'prospects',icon:I.inquiry,label:'Prospects',badge:'',also:['prospect']},
-    {view:'sender',icon:I.send,label:'Outreach',badge:snd,tone:'red',badgeTitle:say(snd,'inbox needs you','inboxes need you')},
-    {view:'instagram',icon:I.at,label:'Instagram',badge:igq,tone:'amber',badgeTitle:say(igq,'message to send','messages to send')},
+    {view:'sender',icon:I.send,label:'Outreach',badge:oc,tone:n('ocNavTone')||'red',badgeTitle:n('ocNavTitle'),go:"render(typeof ocLast==='function'?ocLast():'sender')",also:['instagram','facebook','outreachAlerts']},
     {view:'live',icon:I.pulse,label:'Live',badge:n('lvNavCount'),tone:lvNavToneSafe(),badgeTitle:'people on aviance.online right now'},
     {view:'journey',icon:I.steps,label:'Onboarding',badge:late,tone:'amber',badgeTitle:say(late,'step is running late','steps are running late')},
     {view:'money',icon:I.money,label:'Money',badge:money,tone:'red',badgeTitle:say(money,'payment or refund needs you','payments and refunds need you'),also:['billing','monthEnd','ending','dataDeletion']},
@@ -732,7 +738,7 @@ function renderNav(){
 function openMore(){
   const row=(go,icon,label,extra,on)=>`<button type="button" class="more-item${on?' active':''}" onclick="closeModal();${go}"${on?' aria-current="page"':''}>${icon}<span>${esc(label)}</span>${extra||''}</button>`;
   openModal(`<div class="modal-head"><div><h3>More</h3></div></div><div class="modal-body more-list">`
-    +navItems().slice(TAB_PLACES).map(it=>row(`render('${it.view}')`,it.icon,it.label,navBadge(it),navOn(it))).join('')
+    +navItems().slice(TAB_PLACES).map(it=>row(it.go||`render('${it.view}')`,it.icon,it.label,navBadge(it),navOn(it))).join('')
     +'<div class="more-rule"></div>'
     +row('openCmdk()',I.search,'Find a client or a screen')
     +row('toggleTheme()',I.moon,'Switch light / dark')
@@ -851,7 +857,7 @@ function showLogin(){
   try{if(typeof channelsStopTimer==='function')channelsStopTimer();}catch(e){}
 }
 /* Every screen that keeps rows in memory forgets them on sign-out, so the next person on this device starts clean. */
-const FORGET_HOOKS=['mtForget','channelsForget','draftsForget','documentsForget','cbForget','jyForget','plForget','tmForget','prForget','snForget','igForget'];
+const FORGET_HOOKS=['mtForget','channelsForget','draftsForget','documentsForget','cbForget','jyForget','plForget','tmForget','prForget','snForget','igForget','fbForget','amForget'];
 async function logout(){
   try{await sb.auth.signOut();}catch(e){}
   authUser=null;
@@ -928,7 +934,7 @@ function cmdkActions(){return [
 ];}
 /* [view, what it is called, other words people type]. The sidebar's places first, then the pages inside them. */
 const CMDK_SCREENS=[['home','Today','dashboard home'],['calendar','Calendar','calls bookings meetings'],['drafts','Replies','drafts bot approve inbox'],['clients','Clients','book list'],['prospects','Prospects','leads prospect window emails replies sequence'],
-  ['channels','Channels','messages chat'],['sender','Outreach','send email inboxes leads sender cold replies sent'],['instagram','Instagram','dm direct messages social owners list'],['journey','Onboarding','new clients steps launch'],
+  ['channels','Channels','messages chat'],['sender','Outreach','send email inboxes leads sender cold replies sent'],['instagram','Outreach: Instagram','dm direct messages social owners list'],['facebook','Outreach: Facebook','groups leads posts asking clients spotter'],['outreachAlerts','Outreach: Alerts','email phone pop-ups notifications'],['journey','Onboarding','new clients steps launch'],
   ['billing','Invoices','billing money paid'],['documents','Documents','agreement welcome invoice'],['settings','Settings','preferences'],
   ['needsYou','Needs you','behind attention'],['funnel','Funnel','enquiries wins'],['noShows','No-shows','missed calls'],['requests','Requests','client asks questions'],
   ['friday','Friday update','weekly note'],['monthEnd','Month end','close months'],['ending','Ending','wrap up leaving cancel'],['dataDeletion','Data deletion','remove erase privacy'],
@@ -1049,6 +1055,10 @@ boot();
 <script src="sender-brain.js"></script>
 <script src="sender.js"></script>
 <script src="instagram.js"></script>
+<script src="facebook-spotter.js"></script>
+<script src="facebook.js"></script>
+<script src="alertmail.js"></script>
+<script src="reach-channels.js"></script>
 <script src="notify.js"></script>
 <script src="attendance.js"></script>
 <script src="calfeed.js"></script>

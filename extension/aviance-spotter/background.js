@@ -1,0 +1,737 @@
+/* =====================================================================
+   background.js — Aviance Spotter's service worker (Manifest V3, classic).
+
+   JOB 1  Every N minutes (N from the hub, never under 20, plus 0–4 random
+          minutes) open the owner's Facebook groups feed in a small window,
+          let scan.js scroll and read it, judge what it read with
+          spotter-brain.js, and report to the hub (rpc fb_report).
+   JOB 2  Every minute ask the hub for new owner alerts and show each as a
+          laptop notification (unless the hub is open in a tab: it shows
+          its own).
+   SIGN-IN The owner's own Supabase sign-in, typed in the popup. Only the
+          session tokens are kept (chrome.storage.local); never the password.
+
+   No AI, no remote code. Nothing here ever writes to Facebook: this file
+   opens Facebook pages and closes them; scan.js only scrolls and reads.
+   State lives in chrome.storage and timing in chrome.alarms, so a
+   service-worker restart loses nothing.
+   ===================================================================== */
+'use strict';
+
+/* The hub's public address and PUBLISHABLE key (the same two values that
+   are public in the hub's index.html). No secret key belongs in this file. */
+const SUPA_URL = 'https://zjbxnkpktbghhudjbxhk.supabase.co';
+const SUPA_KEY = 'sb_publishable_WV4FANV2hNsmbzK3DbiLFg_9bjiB8Z1';
+const HUB_URL = 'https://aviance.store/';
+
+/* Where a scan page opens: 'window' (its own small unfocused window;
+   Facebook stops drawing feeds in hidden tabs) or 'tab' (a background tab). */
+const SCAN_SURFACE = 'window';
+const SCAN_WINDOW = {width: 480, height: 800, left: 0, top: 0};
+
+const FB_FEED_URL = 'https://www.facebook.com/groups/feed/';
+const SP_MIN_INTERVAL = 20, SP_DEFAULT_INTERVAL = 30, SP_MAX_INTERVAL = 1440;   /* minutes */
+const SP_JITTER_MS = 4 * 60 * 1000;
+const SP_DEFAULT_EXTRA = 2, SP_MAX_EXTRA = 6;
+const SP_PAGE_TIMEOUT_MS = 75 * 1000;
+const SP_GAP_MIN_MS = 20 * 1000, SP_GAP_MAX_MS = 40 * 1000;
+const SP_SCAN_STALE_MS = 10 * 60 * 1000;      /* a scan older than this is dead */
+const SP_SEEN_CAP = 3000;
+const SP_REPORT_CAP = 50;
+const SP_ALERT_FRESH_MS = 10 * 60 * 1000;
+const SP_ALERT_PAGE = 20;
+const SP_LINK_RE = /^#[A-Za-z0-9_/.:-]{1,160}$/;
+const SP_GROUP_ID_RE = /^[A-Za-z0-9._-]{1,80}$/;
+const SP_KINDS = {fb_lead: 'Facebook lead', ig_queue: 'Instagram list ready', sender_reply: 'Email reply'};
+const ALARM_SCAN = 'spot-scan', ALARM_STEP = 'spot-step', ALARM_TICK = 'spot-alerts';
+
+/* ---- the judge (generated file; not written here) -------------------- */
+
+let SP_BRAIN = {ok: false, failed: ['spotter-brain.js did not load']};
+try {
+  importScripts('spotter-brain.js');
+  SP_BRAIN = spBrainCheck();
+} catch (e) {
+  SP_BRAIN = {ok: false, failed: ['spotter-brain.js did not load: ' + String(e && e.message || e).slice(0, 120)]};
+}
+
+function spBrainCheck(){
+  const need = ['fbsClean', 'fbsKey', 'fbsJudge', 'fbsPick', 'fbsReply', 'fbsSelfTest'];
+  const missing = need.filter(n => typeof globalThis[n] !== 'function');
+  if (missing.length) return {ok: false, failed: missing.map(n => n + ' is missing')};
+  try {
+    const r = fbsSelfTest() || {};
+    const failed = Array.isArray(r.failed) ? r.failed.map(x => String(x).slice(0, 120)).slice(0, 10) : [];
+    return {ok: r.ok === true, failed: r.ok === true ? [] : (failed.length ? failed : ['self-check failed'])};
+  } catch (e) {
+    return {ok: false, failed: ['self-check threw: ' + String(e && e.message || e).slice(0, 120)]};
+  }
+}
+
+/* ---- pure helpers (unit-tested) -------------------------------------- */
+
+function spClampInterval(v){
+  const n = Math.round(Number(v));
+  if (!Number.isFinite(n) || n <= 0) return SP_DEFAULT_INTERVAL;
+  return Math.min(SP_MAX_INTERVAL, Math.max(SP_MIN_INTERVAL, n));
+}
+function spClampExtra(v){
+  const n = Math.floor(Number(v));
+  if (v == null || v === '' || !Number.isFinite(n)) return SP_DEFAULT_EXTRA;
+  return Math.min(SP_MAX_EXTRA, Math.max(0, n));
+}
+/* When the next scan is due: the interval plus 0–4 random minutes. */
+function spNextScanAt(nowMs, intervalMinutes, rnd){
+  const r = rnd == null ? Math.random() : Math.min(0.999999, Math.max(0, Number(rnd) || 0));
+  return nowMs + spClampInterval(intervalMinutes) * 60000 + Math.floor(r * SP_JITTER_MS);
+}
+/* The wait between two Facebook pages: 20–40 s. */
+function spGapMs(rnd){
+  const r = rnd == null ? Math.random() : Math.min(0.999999, Math.max(0, Number(rnd) || 0));
+  return SP_GAP_MIN_MS + Math.floor(r * (SP_GAP_MAX_MS - SP_GAP_MIN_MS));
+}
+/* A settings row from the hub -> the values used here. */
+function spSettingsFrom(row){
+  const r = row && typeof row === 'object' ? row : {};
+  const replies = {};
+  if (r.replies && typeof r.replies === 'object' && !Array.isArray(r.replies)) {
+    for (const k of Object.keys(r.replies).slice(0, 40)) if (typeof r.replies[k] === 'string') replies[k] = r.replies[k].slice(0, 4000);
+  }
+  return {enabled: r.enabled !== false, interval_minutes: spClampInterval(r.interval_minutes), extra_groups: spClampExtra(r.extra_groups), replies};
+}
+/* Keep the newest SP_SEEN_CAP keys, oldest first, no repeats. */
+function spCapKeys(keys, cap){
+  const max = cap == null ? SP_SEEN_CAP : cap;
+  const out = [], had = new Set();
+  const list = Array.isArray(keys) ? keys : [];
+  for (let i = list.length - 1; i >= 0 && out.length < max; i--) {
+    const k = String(list[i] == null ? '' : list[i]);
+    if (!k || had.has(k)) continue;
+    had.add(k); out.push(k);
+  }
+  return out.reverse();
+}
+function spGroupUrl(id){
+  return SP_GROUP_ID_RE.test(String(id || '')) ? 'https://www.facebook.com/groups/' + id + '/?sorting_setting=CHRONOLOGICAL' : '';
+}
+/* Which single groups get a direct look this time: the ones looked at
+   longest ago (never looked at first). groups = {id: {name, seenAt, lastDirect}}. */
+function spPickGroups(groups, n){
+  const g = groups && typeof groups === 'object' ? groups : {};
+  return Object.keys(g).filter(id => SP_GROUP_ID_RE.test(id))
+    .sort((a, b) => (Number(g[a].lastDirect) || 0) - (Number(g[b].lastDirect) || 0) || (a < b ? -1 : a > b ? 1 : 0))
+    .slice(0, spClampExtra(n));
+}
+/* Remember the groups met in the feed; forget ones not met for 30 days. */
+function spNoteGroups(groups, posts, nowMs){
+  const g = Object.assign({}, groups && typeof groups === 'object' ? groups : {});
+  for (const p of posts || []) {
+    const id = String(p && p.group_id || '');
+    if (!SP_GROUP_ID_RE.test(id)) continue;
+    const had = g[id] || {name: '', seenAt: 0, lastDirect: 0};
+    g[id] = {name: String(p.group_name || had.name || '').slice(0, 200), seenAt: nowMs, lastDirect: Number(had.lastDirect) || 0};
+  }
+  const ids = Object.keys(g).filter(id => nowMs - (Number(g[id].seenAt) || 0) < 30 * 86400000)
+    .sort((a, b) => (Number(g[b].seenAt) || 0) - (Number(g[a].seenAt) || 0)).slice(0, 150);
+  const out = {};
+  for (const id of ids) out[id] = g[id];
+  return out;
+}
+/* One post as it came from scan.js -> plain strings, or null. */
+function spCleanPost(p){
+  if (!p || typeof p !== 'object') return null;
+  const s = (v, n) => String(v == null ? '' : v).slice(0, n);
+  const text = s(p.text, 8000);
+  const gid = s(p.group_id, 80);
+  if (!text.trim() || !SP_GROUP_ID_RE.test(gid)) return null;
+  const aid = s(p.author_id, 80);
+  const url = s(p.post_url, 300);
+  return {
+    group_id: gid, group_name: s(p.group_name, 200),
+    author_id: SP_GROUP_ID_RE.test(aid) ? aid : '', author_name: s(p.author_name, 200),
+    text,
+    post_url: /^https:\/\/www\.facebook\.com\/groups\/[A-Za-z0-9._-]{1,80}\/(posts|permalink)\/[0-9]{1,40}\/$/.test(url) ? url : ''
+  };
+}
+/* All pages' posts -> each post once (by the brain's key), with its link. */
+function spUniquePosts(posts){
+  const out = [], urlByKey = {}, at = {};
+  for (const raw of posts || []) {
+    const p = spCleanPost(raw);
+    if (!p) continue;
+    let key = '';
+    try { key = String(fbsKey({group_id: p.group_id, author_id: p.author_id, text: p.text}) || ''); } catch (e) { key = ''; }
+    if (!key) continue;
+    if (at[key] === undefined) {
+      at[key] = out.length; urlByKey[key] = p.post_url;
+      out.push({group_id: p.group_id, group_name: p.group_name, author_id: p.author_id, author_name: p.author_name, text: p.text});
+    } else {
+      if (!urlByKey[key] && p.post_url) urlByKey[key] = p.post_url;
+      if (p.text.length > out[at[key]].text.length) out[at[key]].text = p.text;   /* the reading opened with "See more" wins */
+    }
+  }
+  return {posts: out, urlByKey};
+}
+function spSeed(key){
+  let h = 2166136261;
+  const s = String(key || '');
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return h >>> 0;
+}
+/* What the brain picked -> the rows fb_report takes. The hub's own reply
+   words win over the built-in ones when the hub has any for that kind. */
+function spReportRows(picks, urlByKey, replies, seenKeys){
+  const seen = new Set(Array.isArray(seenKeys) ? seenKeys : Array.from(seenKeys || []));
+  const rows = [];
+  const s = (v, n) => String(v == null ? '' : v).slice(0, n);
+  for (const p of Array.isArray(picks) ? picks : []) {
+    const key = s(p && p.key, 200);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    let reply = s(p.reply, 4000);
+    const own = replies && typeof replies[p.kind] === 'string' && replies[p.kind].trim();
+    if (own) {
+      try { const r = fbsReply(p.kind, p.author_name, replies, spSeed(key)); if (typeof r === 'string' && r.trim()) reply = r.slice(0, 4000); } catch (e) { /* keep the built-in reply */ }
+    }
+    rows.push({
+      post_key: key, kind: s(p.kind, 60), why: s(p.why, 500), text: s(p.text, 8000), reply,
+      group_id: s(p.group_id, 80), group_name: s(p.group_name, 200),
+      author_id: s(p.author_id, 80), author_name: s(p.author_name, 200),
+      post_url: s(urlByKey && urlByKey[key], 300)
+    });
+  }
+  return rows;
+}
+/* The short plain note the hub shows beside "last scan". pages = one entry
+   per Facebook page opened: {count, visibility, signed_out, timed_out, feed_found}. */
+function spScanNote(pages){
+  const list = Array.isArray(pages) ? pages : [];
+  if (!list.length) return 'no page was opened';
+  if (list.some(p => p.signed_out)) return 'signed out of Facebook';
+  const problems = [];
+  let good = 0;
+  for (const p of list) {
+    if (p.count > 0) { good++; continue; }
+    const why = p.timed_out ? 'page did not answer in time'
+      : p.visibility === 'hidden' ? 'feed did not load (tab hidden)'
+      : p.feed_found ? 'feed was empty' : 'feed did not load';
+    if (!problems.includes(why)) problems.push(why);
+  }
+  if (!problems.length) return 'ok';
+  return (problems.join('; ') + ' (' + good + ' of ' + list.length + ' pages read)').slice(0, 200);
+}
+
+/* An alert row -> what the laptop shows. Pure. */
+function spKindLabel(kind){
+  const k = String(kind || '');
+  if (SP_KINDS[k]) return SP_KINDS[k];
+  const words = k.replace(/_+/g, ' ').trim();
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : 'Alert';
+}
+function spAlertShape(row){
+  const r = row || {};
+  const lines = String(r.text == null ? '' : r.text).split('\n').map(x => x.trim()).filter(Boolean);
+  const link = SP_LINK_RE.test(String(r.link || '')) ? String(r.link) : '';
+  return {title: 'Aviance · ' + spKindLabel(r.kind), message: (lines[0] || '').slice(0, 240), contextMessage: (lines[1] || '').slice(0, 120), link};
+}
+/* Only a real hub '#' link is ever followed; anything else opens the hub's front page. */
+function spAlertTarget(link){
+  return SP_LINK_RE.test(String(link == null ? '' : link)) ? HUB_URL + String(link) : HUB_URL;
+}
+/* Rows older than 10 minutes are never shown (no backlog after the laptop wakes). */
+function spAlertFresh(row, nowMs){
+  const r = row || {};
+  if (!r.id || !String(r.text || '').trim()) return false;
+  const at = Date.parse(r.created_at || '');
+  if (!Number.isFinite(at)) return false;
+  return nowMs - at <= SP_ALERT_FRESH_MS;
+}
+function spNoteId(row){ const s = spAlertShape(row); return 'al:' + String(Number(row.id) || 0) + ':' + s.link; }
+function spNoteLink(noteId){
+  const m = /^al:\d+:(.*)$/.exec(String(noteId || ''));
+  return m ? m[1] : '';
+}
+function spIsHubMain(url){
+  try { const u = new URL(String(url || '')); return u.origin === 'https://aviance.store' && (u.pathname === '/' || u.pathname === '/index.html'); }
+  catch (e) { return false; }
+}
+/* A sign-in answer from Supabase -> what is kept. No password in, none out. */
+function spAuthFrom(j, nowMs){
+  if (!j || typeof j.access_token !== 'string' || !j.access_token || typeof j.refresh_token !== 'string' || !j.refresh_token) return null;
+  const nowS = Math.floor(nowMs / 1000);
+  let exp = Number(j.expires_at);
+  if (!Number.isFinite(exp) || exp < nowS) exp = nowS + (Number(j.expires_in) > 0 ? Number(j.expires_in) : 3600);
+  return {access_token: j.access_token, refresh_token: j.refresh_token, expires_at: exp, email: String(j.user && j.user.email || '').slice(0, 200)};
+}
+
+/* ---- storage, one-at-a-time ------------------------------------------ */
+
+async function stGet(key, dflt){
+  const o = await chrome.storage.local.get(key);
+  return o && o[key] !== undefined ? o[key] : dflt;
+}
+function stSet(obj){ return chrome.storage.local.set(obj); }
+function stDrop(key){ return chrome.storage.local.remove(key); }
+
+let spChain = Promise.resolve();
+/* Every change to the scan runs through here, so two can never interleave. */
+function spSerial(fn){
+  const run = spChain.then(fn);
+  spChain = run.then(() => {}, () => {});
+  return run;
+}
+
+/* ---- sign-in ---------------------------------------------------------- */
+
+async function spSignIn(email, password){
+  const mail = String(email || '').trim();
+  const pass = String(password || '');
+  if (!mail || !pass) return {ok: false, error: 'Type your email and password.'};
+  let res, j = null;
+  try {
+    res = await fetch(SUPA_URL + '/auth/v1/token?grant_type=password', {
+      method: 'POST', headers: {apikey: SUPA_KEY, 'Content-Type': 'application/json'},
+      body: JSON.stringify({email: mail, password: pass})
+    });
+    j = await res.json().catch(() => null);
+  } catch (e) {
+    return {ok: false, error: 'Could not reach the hub. Check the internet and try again.'};
+  }
+  const auth = res.ok ? spAuthFrom(j, Date.now()) : null;
+  if (!auth) {
+    return {ok: false, error: res.status === 400 || res.status === 401 ? 'That email and password did not match.' : res.status === 429 ? 'Too many tries. Wait a minute and try again.' : 'The hub did not accept the sign-in (' + res.status + ').'};
+  }
+  if (!auth.email) auth.email = mail.slice(0, 200);
+  await stSet({auth, signedOutNotified: false});
+  await spEnsureAlarms(true);
+  spAlertsTick().catch(() => {});
+  return {ok: true};
+}
+
+async function spSignOut(){
+  const a = await stGet('auth', null);
+  await stDrop(['auth', 'alertsLastId']);
+  await stSet({signedOutNotified: true});     /* he chose this: no "you are signed out" pop-up */
+  if (a && a.access_token) {
+    try { await fetch(SUPA_URL + '/auth/v1/logout?scope=local', {method: 'POST', headers: {apikey: SUPA_KEY, Authorization: 'Bearer ' + a.access_token}}); } catch (e) { /* offline: the tokens are gone from here anyway */ }
+  }
+  return {ok: true};
+}
+
+/* The session ended without him asking: say so once. */
+async function spLostSession(){
+  await stDrop(['auth']);
+  if (await stGet('signedOutNotified', false)) return;
+  await stSet({signedOutNotified: true});
+  try {
+    await chrome.notifications.create('signed-out', {
+      type: 'basic', iconUrl: chrome.runtime.getURL('icons/icon128.png'), title: 'Aviance Spotter',
+      message: 'Aviance Spotter is signed out. Click the icon to sign in.', priority: 2, requireInteraction: false
+    });
+  } catch (e) { /* notifications blocked: the popup still says it */ }
+}
+
+let spRefreshing = null;
+function spRefresh(){
+  if (!spRefreshing) spRefreshing = spDoRefresh().finally(() => { spRefreshing = null; });
+  return spRefreshing;
+}
+async function spDoRefresh(){
+  const a = await stGet('auth', null);
+  if (!a || !a.refresh_token) return '';
+  let res, j = null;
+  try {
+    res = await fetch(SUPA_URL + '/auth/v1/token?grant_type=refresh_token', {
+      method: 'POST', headers: {apikey: SUPA_KEY, 'Content-Type': 'application/json'},
+      body: JSON.stringify({refresh_token: a.refresh_token})
+    });
+    j = await res.json().catch(() => null);
+  } catch (e) { return ''; }                       /* offline: try again next time, stay signed in */
+  const next = res.ok ? spAuthFrom(j, Date.now()) : null;
+  if (next) {
+    if (!next.email) next.email = a.email || '';
+    await stSet({auth: next});
+    return next.access_token;
+  }
+  if (res.status >= 400 && res.status < 500 && res.status !== 429 && res.status !== 408) await spLostSession();
+  return '';
+}
+/* A usable access token, or ''. Refreshes when under 5 minutes remain. */
+async function spToken(force){
+  const a = await stGet('auth', null);
+  if (!a) return '';
+  const left = Number(a.expires_at) * 1000 - Date.now();
+  if (!force && left > 5 * 60 * 1000) return a.access_token;
+  const fresh = await spRefresh();
+  if (fresh) return fresh;
+  return !force && left > 15 * 1000 && (await stGet('auth', null)) ? a.access_token : '';
+}
+
+/* One call to the hub as the signed-in owner. On a 401 it refreshes once. */
+async function spApi(path, init){
+  let token = await spToken(false);
+  if (!token) return {ok: false, status: 0, data: null, error: 'signed out'};
+  let r = await spFetch(path, init, token);
+  if (r.status === 401) {
+    token = await spToken(true);
+    if (!token) return {ok: false, status: 401, data: null, error: 'signed out'};
+    r = await spFetch(path, init, token);
+  }
+  return r;
+}
+async function spFetch(path, init, token){
+  const o = init || {};
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 20000);
+  try {
+    const res = await fetch(SUPA_URL + path, {
+      method: o.method || 'GET', signal: ctl.signal,
+      headers: {apikey: SUPA_KEY, Authorization: 'Bearer ' + token, 'Content-Type': 'application/json'},
+      body: o.body === undefined ? undefined : JSON.stringify(o.body)
+    });
+    const data = await res.json().catch(() => null);
+    return {ok: res.ok, status: res.status, data, error: res.ok ? '' : 'the hub answered ' + res.status};
+  } catch (e) {
+    return {ok: false, status: 0, data: null, error: 'could not reach the hub'};
+  } finally { clearTimeout(timer); }
+}
+
+/* ---- settings (they live in the hub, not here) ------------------------ */
+
+/* The hub's settings, or the last known ones when it cannot be reached,
+   or null when it has never been reached. */
+async function spLoadSettings(){
+  const r = await spApi('/rest/v1/fb_settings?id=eq.1&select=enabled,interval_minutes,extra_groups,replies');
+  if (r.ok && Array.isArray(r.data)) {
+    const s = spSettingsFrom(r.data[0]);
+    s.at = Date.now();
+    await stSet({settings: s});
+    return s;
+  }
+  return stGet('settings', null);
+}
+
+/* ---- JOB 1: the scan --------------------------------------------------- */
+
+async function spScheduleNext(){
+  const s = await stGet('settings', null);
+  const at = spNextScanAt(Date.now(), s ? s.interval_minutes : SP_DEFAULT_INTERVAL);
+  await stSet({nextScanAt: at});
+  await chrome.alarms.create(ALARM_SCAN, {when: at});
+  return at;
+}
+
+async function spEnsureAlarms(soon){
+  const tick = await chrome.alarms.get(ALARM_TICK);
+  if (!tick) await chrome.alarms.create(ALARM_TICK, {periodInMinutes: 1, delayInMinutes: 1});
+  const scan = await chrome.alarms.get(ALARM_SCAN);
+  const due = Number(await stGet('nextScanAt', 0)) || 0;
+  const never = !(await stGet('lastScan', null));
+  if (!scan || (soon && never)) {
+    const at = soon && never ? Date.now() + 60000 : due > Date.now() + 30000 ? due : Date.now() + 60000;
+    await stSet({nextScanAt: at});
+    await chrome.alarms.create(ALARM_SCAN, {when: at});
+  }
+}
+
+async function spCloseSurface(scan){
+  if (!scan) return;
+  try {
+    if (scan.windowId != null) await chrome.windows.remove(scan.windowId);
+    else if (scan.tabId != null) await chrome.tabs.remove(scan.tabId);
+  } catch (e) { /* already closed */ }
+  scan.windowId = null; scan.tabId = null;
+}
+
+/* Open the scan's current page. It is only ever opened, read and closed. */
+async function spOpenPage(scan){
+  const page = scan.queue[scan.idx];
+  scan.windowId = null; scan.tabId = null;
+  try {
+    if (SCAN_SURFACE === 'window') {
+      const w = await chrome.windows.create(Object.assign({url: page.url, type: 'popup', focused: false}, SCAN_WINDOW));
+      scan.windowId = w.id;
+      let tab = w.tabs && w.tabs[0];
+      if (!tab) tab = (await chrome.tabs.query({windowId: w.id}))[0];
+      scan.tabId = tab ? tab.id : null;
+    } else {
+      const t = await chrome.tabs.create({url: page.url, active: false});
+      scan.tabId = t.id;
+    }
+  } catch (e) { scan.openError = String(e && e.message || e).slice(0, 120); }
+  scan.phase = 'page';
+  scan.pageOpenedAt = Date.now();
+  await stSet({scan});
+  await chrome.alarms.create(ALARM_STEP, {when: Date.now() + SP_PAGE_TIMEOUT_MS});
+  if (scan.tabId != null) spKick(scan.tabId, scan.token, 0);
+}
+
+/* Tell scan.js in OUR page to start. It may not be listening yet, so try
+   again for a few seconds; it ignores a second start. */
+function spKick(tabId, token, tries){
+  chrome.tabs.sendMessage(tabId, {type: 'aviance-scan-start', token}).then(
+    ack => { if (!(ack && ack.ok) && tries < 12) setTimeout(() => spKick(tabId, token, tries + 1), 1000); },
+    () => { if (tries < 12) setTimeout(() => spKick(tabId, token, tries + 1), 1000); }
+  );
+}
+
+/* Begin a scan. why: 'alarm' or 'manual'. Never two at once. */
+function spScanStart(why){
+  return spSerial(async () => {
+    const cur = await stGet('scan', null);
+    if (cur && Date.now() - Number(cur.startedAt || 0) < SP_SCAN_STALE_MS) return {ok: false, why: 'busy', words: 'A scan is already running.'};
+    if (cur) { await spCloseSurface(cur); await stDrop('scan'); }
+    if (!(await stGet('auth', null))) return {ok: false, why: 'signed-out', words: 'Sign in first.'};
+    const s = await spLoadSettings();
+    if (!(await stGet('auth', null))) return {ok: false, why: 'signed-out', words: 'Sign in first.'};
+    if (!s) {
+      await stSet({lastScan: {at: Date.now(), note: 'could not reach the hub', seen: 0, matched: 0, added: 0, known: 0, reported: false}});
+      return {ok: false, why: 'offline', words: 'Could not reach the hub.'};
+    }
+    if (!s.enabled) return {ok: false, why: 'off', words: 'Facebook scanning is turned off in the hub.'};
+    if (!SP_BRAIN.ok) {
+      const note = 'self-check failed; not scanning';
+      const r = await spApi('/rest/v1/rpc/fb_report', {method: 'POST', body: {p_posts: [], p_scan: {seen: 0, matched: 0, note}}});
+      await stSet({lastScan: {at: Date.now(), note, seen: 0, matched: 0, added: 0, known: 0, reported: r.ok}});
+      return {ok: false, why: 'self-check', words: 'The built-in self-check failed, so nothing is scanned.'};
+    }
+    const now = Date.now();
+    const token = Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join('');
+    const scan = {
+      token, why: String(why || 'alarm'), startedAt: now, idx: 0, phase: 'page', pages: [], posts: [],
+      extra: s.extra_groups, queue: [{url: FB_FEED_URL, group_id: ''}]      /* single groups are added once the feed is read */
+    };
+    await spOpenPage(scan);
+    return {ok: true, words: 'Scanning now.'};
+  });
+}
+
+/* One page is finished (it reported, or it ran out of time). */
+async function spPageDone(scan, res){
+  await chrome.alarms.clear(ALARM_STEP);
+  await spCloseSurface(scan);
+  const r = res || {};
+  const posts = (Array.isArray(r.posts) ? r.posts.slice(0, 300) : []).map(spCleanPost).filter(Boolean);
+  const url = String(r.url || '');
+  let path = '';
+  try { path = new URL(url).pathname; } catch (e) { path = ''; }
+  scan.pages.push({
+    url: scan.queue[scan.idx].url, count: posts.length, visibility: String(r.visibility || ''),
+    signed_out: r.signed_out === true || /\/login|\/checkpoint/.test(path),
+    timed_out: r.timed_out === true, feed_found: r.feed_found === true
+  });
+  scan.posts = scan.posts.concat(posts).slice(0, 900);
+  const stop = scan.pages[scan.pages.length - 1].signed_out;
+  const groups = spNoteGroups(await stGet('groups', {}), posts, Date.now());
+  if (scan.idx === 0 && !stop) {                    /* the feed is read: now pick the single groups for a direct look */
+    for (const id of spPickGroups(groups, scan.extra)) {
+      groups[id].lastDirect = Date.now();
+      scan.queue.push({url: spGroupUrl(id), group_id: id});
+    }
+  }
+  await stSet({groups});
+  scan.idx++;
+  if (!stop && scan.idx < scan.queue.length) {
+    scan.phase = 'gap';
+    await stSet({scan});
+    await chrome.alarms.create(ALARM_STEP, {when: Date.now() + spGapMs()});
+    return;
+  }
+  await spFinish(scan);
+}
+
+/* Judge what was read and tell the hub — on every scan, even an empty one. */
+async function spFinish(scan, extraNote){
+  await chrome.alarms.clear(ALARM_STEP);
+  await spCloseSurface(scan);
+  const seenKeys = await stGet('seenKeys', []);
+  const settings = await stGet('settings', null);
+  let note = spScanNote(scan.pages);
+  if (extraNote) note = (note === 'ok' ? extraNote : note + '; ' + extraNote).slice(0, 200);
+  let looked = 0, rows = [];
+  try {
+    const u = spUniquePosts(scan.posts);
+    looked = u.posts.length;
+    rows = spReportRows(fbsPick(u.posts, seenKeys), u.urlByKey, settings && settings.replies, seenKeys);
+  } catch (e) {
+    rows = [];
+    note = ('could not judge the posts: ' + String(e && e.message || e)).slice(0, 200);
+  }
+  const matched = rows.length;
+  const sent = rows.slice(0, SP_REPORT_CAP);
+  const r = await spApi('/rest/v1/rpc/fb_report', {method: 'POST', body: {p_posts: sent, p_scan: {seen: looked, matched, note}}});
+  const last = {at: Date.now(), note, seen: looked, matched, added: 0, known: 0, reported: r.ok, pages: scan.pages.length};
+  if (r.ok) {
+    last.added = Number(r.data && r.data.added) || 0;
+    last.known = Number(r.data && r.data.known) || 0;
+    await stSet({seenKeys: spCapKeys(seenKeys.concat(sent.map(x => x.post_key)))});
+  } else {
+    last.error = r.error === 'signed out' ? 'not signed in to the hub' : r.error;
+  }
+  await stSet({lastScan: last});
+  await stDrop('scan');
+  return last;
+}
+
+/* scan.js reports. Only the page this scan opened, with this scan's token. */
+function spOnReport(msg, sender){
+  return spSerial(async () => {
+    const scan = await stGet('scan', null);
+    if (!scan || scan.phase !== 'page' || !sender || !sender.tab || sender.tab.id !== scan.tabId || msg.token !== scan.token) return {ok: false};
+    await spPageDone(scan, msg);
+    return {ok: true};
+  });
+}
+
+/* The step alarm: open the next page, or give up on one that never answered. */
+function spOnStep(){
+  return spSerial(async () => {
+    const scan = await stGet('scan', null);
+    if (!scan) return;
+    if (scan.phase === 'gap') return spOpenPage(scan);
+    const waited = Date.now() - Number(scan.pageOpenedAt || 0);
+    if (waited < SP_PAGE_TIMEOUT_MS - 2000) { await chrome.alarms.create(ALARM_STEP, {when: Number(scan.pageOpenedAt) + SP_PAGE_TIMEOUT_MS}); return; }
+    return spPageDone(scan, {timed_out: true, posts: []});
+  });
+}
+
+/* A scan that stopped half way (Chrome closed, laptop slept) is wrapped up. */
+function spSweep(){
+  return spSerial(async () => {
+    const scan = await stGet('scan', null);
+    if (!scan) return;
+    const age = Date.now() - Number(scan.startedAt || 0);
+    if (age >= SP_SCAN_STALE_MS) { await spFinish(scan, 'scan was interrupted'); return; }
+    if (!(await chrome.alarms.get(ALARM_STEP))) await chrome.alarms.create(ALARM_STEP, {when: Date.now() + 30000});
+  });
+}
+
+/* ---- JOB 2: hub alerts as laptop notifications ------------------------ */
+
+let spTicking = null;
+function spAlertsTick(){
+  if (!spTicking) spTicking = spDoAlertsTick().finally(() => { spTicking = null; });
+  return spTicking;
+}
+async function spHubOpen(){
+  try { return (await chrome.tabs.query({url: HUB_URL + '*'})).length > 0; } catch (e) { return false; }
+}
+async function spDoAlertsTick(){
+  if (!(await stGet('auth', null))) return {shown: 0};
+  let last = await stGet('alertsLastId', null);
+  if (last == null) {                               /* first run: start from now, show nothing */
+    const r = await spApi('/rest/v1/owner_alerts?select=id&order=id.desc&limit=1');
+    if (r.ok && Array.isArray(r.data)) await stSet({alertsLastId: Number(r.data[0] && r.data[0].id) || 0});
+    return {shown: 0};
+  }
+  last = Number(last) || 0;
+  let shown = 0;
+  for (let page = 0; page < 25; page++) {           /* a backlog is walked through, not replayed */
+    const r = await spApi('/rest/v1/owner_alerts?id=gt.' + last + '&order=id.asc&limit=' + SP_ALERT_PAGE + '&select=id,kind,text,link,created_at');
+    if (!r.ok || !Array.isArray(r.data) || !r.data.length) break;
+    const hubOpen = await spHubOpen();
+    const now = Date.now();
+    for (const row of r.data) {
+      const id = Number(row && row.id) || 0;
+      if (id <= last) continue;
+      last = id;
+      if (hubOpen || !spAlertFresh(row, now)) continue;
+      const s = spAlertShape(row);
+      const opts = {type: 'basic', iconUrl: chrome.runtime.getURL('icons/icon128.png'), title: s.title, message: s.message, priority: 2, requireInteraction: false};
+      if (s.contextMessage) opts.contextMessage = s.contextMessage;
+      try { await chrome.notifications.create(spNoteId(row), opts); shown++; } catch (e) { /* blocked by the system */ }
+    }
+    await stSet({alertsLastId: last});
+    if (r.data.length < SP_ALERT_PAGE) break;
+  }
+  return {shown};
+}
+
+/* A click on a notification: bring the hub forward on the right screen. */
+async function spOpenHub(url){
+  let tabs = [];
+  try { tabs = await chrome.tabs.query({url: HUB_URL + '*'}); } catch (e) { tabs = []; }
+  const main = tabs.find(t => spIsHubMain(t.url));
+  try {
+    if (main) {
+      await chrome.tabs.update(main.id, url === HUB_URL ? {active: true} : {active: true, url});
+      await chrome.windows.update(main.windowId, {focused: true});
+      return;
+    }
+    await chrome.tabs.create({url});
+  } catch (e) {
+    try { await chrome.windows.create({url, focused: true}); } catch (e2) { /* nothing to open it in */ }
+  }
+}
+
+/* ---- the popup's view -------------------------------------------------- */
+
+async function spStatus(fresh){
+  const auth = await stGet('auth', null);
+  let settings = await stGet('settings', null);
+  if (auth && fresh && (!settings || Date.now() - Number(settings.at || 0) > 30000)) {
+    try { settings = await spLoadSettings(); } catch (e) { /* keep the last known */ }
+  }
+  const scan = await stGet('scan', null);
+  const still = await stGet('auth', null);
+  return {
+    signedIn: !!still, email: still ? String(still.email || '') : '',
+    enabled: settings ? settings.enabled !== false : null,
+    interval: settings ? settings.interval_minutes : null,
+    lastScan: await stGet('lastScan', null),
+    nextScanAt: Number(await stGet('nextScanAt', 0)) || 0,
+    scanning: !!scan && Date.now() - Number(scan.startedAt || 0) < SP_SCAN_STALE_MS,
+    brain: {ok: SP_BRAIN.ok, failed: SP_BRAIN.failed.slice(0, 5)}
+  };
+}
+
+/* ---- wiring ------------------------------------------------------------ */
+
+chrome.runtime.onInstalled.addListener(() => { spEnsureAlarms(false); });
+chrome.runtime.onStartup.addListener(() => { spEnsureAlarms(false); spSweep(); });
+
+chrome.alarms.onAlarm.addListener(alarm => {
+  if (!alarm) return;
+  if (alarm.name === ALARM_SCAN) {
+    spScanStart('alarm').catch(() => {}).then(() => spScheduleNext()).catch(() => {});
+  } else if (alarm.name === ALARM_STEP) {
+    spOnStep().catch(() => {});
+  } else if (alarm.name === ALARM_TICK) {
+    spAlertsTick().catch(() => {});
+    spSweep().catch(() => {});
+    spEnsureAlarms(false).catch(() => {});
+  }
+});
+
+/* Our scan page finished loading: start the reader in it (and only in it). */
+chrome.tabs.onUpdated.addListener((tabId, info) => {
+  if (!info || info.status !== 'complete') return;
+  stGet('scan', null).then(scan => {
+    if (scan && scan.phase === 'page' && scan.tabId === tabId) spKick(tabId, scan.token, 0);
+  }).catch(() => {});
+});
+
+chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+  if (!msg || typeof msg.type !== 'string' || !sender || sender.id !== chrome.runtime.id) return;
+  if (msg.type === 'aviance-scan-report') {              /* from scan.js, in a Facebook page */
+    spOnReport(msg, sender).then(reply, () => reply({ok: false}));
+    return true;
+  }
+  if (String(sender.url || '').indexOf(chrome.runtime.getURL('')) !== 0) return;   /* everything below is for the popup only, never a web page */
+  let job = null;
+  if (msg.type === 'sp-status') job = spStatus(msg.fresh !== false);
+  else if (msg.type === 'sp-signin') job = spSignIn(msg.email, msg.password).then(async r => Object.assign({}, r, {status: await spStatus(true)}));
+  else if (msg.type === 'sp-signout') job = spSignOut().then(async r => Object.assign({}, r, {status: await spStatus(false)}));
+  else if (msg.type === 'sp-scan-now') job = spScanStart('manual').then(async r => Object.assign({}, r, {status: await spStatus(false)}));
+  if (!job) return;
+  job.then(reply, e => reply({ok: false, error: 'Something went wrong: ' + String(e && e.message || e).slice(0, 120)}));
+  return true;
+});
+
+chrome.notifications.onClicked.addListener(noteId => {
+  const id = String(noteId || '');
+  try { chrome.notifications.clear(id); } catch (e) { /* gone already */ }
+  if (id.indexOf('al:') === 0) spOpenHub(spAlertTarget(spNoteLink(id))).catch(() => {});
+});
+
+spEnsureAlarms(false).catch(() => {});

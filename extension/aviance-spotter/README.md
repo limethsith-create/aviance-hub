@@ -1,0 +1,45 @@
+# Aviance Spotter
+
+A small Chrome extension for the owner's own laptop. No AI is involved.
+
+## What it does
+
+1. **Spots Facebook posts asking for clients.** About every 30 minutes (the hub decides how often; never more often than every 20 minutes) it opens your Facebook groups feed in a small window, scrolls down, presses "See more" on long posts, reads the posts, and closes the window. It then opens a couple of single groups the same way, with a 20 to 40 second pause between pages. Posts that look like someone asking for clients are sent to the hub, where you see them with a suggested reply. You write and post any reply yourself.
+2. **Shows hub alerts on this laptop**, even when the hub tab is closed. Click one and the hub opens on the right screen. When the hub is already open in a tab, the hub shows the alert itself and this extension stays quiet.
+
+## What it never does
+
+- It never types, posts, comments, likes, reacts, messages, joins, follows or fills in a form on Facebook. The only thing it presses is "See more" inside a post. `scan.js` is the whole of what runs on Facebook and it is short enough to read.
+- It does nothing on Facebook pages you open yourself. It only reads the window it opened.
+- It does not read your Facebook password, cookies, messages or anything outside the groups feed.
+- It keeps no password. Signing in keeps a session token on this laptop only, the same as the hub does.
+- It talks to exactly three places: facebook.com (to read), the hub's database (to report and to fetch alerts), and aviance.store (to open the hub when you click an alert).
+
+## Install (once)
+
+1. Open Chrome and go to `chrome://extensions`.
+2. Turn on **Developer mode** (top right).
+3. Click **Load unpacked** and pick this folder (`extension/aviance-spotter`).
+4. Click the Aviance Spotter icon in the toolbar (pin it from the puzzle-piece menu if you do not see it).
+5. Sign in with your hub email and password.
+
+Stay signed in to Facebook in the same Chrome. Scanning runs whenever Chrome is open.
+
+## Day to day
+
+- **Turning scanning on or off, how often it runs, and the reply wording** are all set in the hub, not here.
+- The icon's window shows who is signed in, whether scanning is on, when the last scan ran and what it found, when the next one is due, and a **Scan now** button.
+- A small Facebook window appears in the top-left corner for about half a minute per page during a scan. Leave it alone; it closes itself. If it is fully covered or minimised Facebook may stop loading the feed, and the scan note will say so.
+- If you see "Aviance Spotter is signed out", click the icon and sign in again.
+
+## After an update
+
+Go to `chrome://extensions` and press the reload arrow on the Aviance Spotter card.
+
+## Files
+
+- `manifest.json` permissions: alarms, storage, notifications, and the three sites above. Nothing else.
+- `background.js` timing, sign-in, reporting to the hub, alerts.
+- `scan.js` the reader that runs in the Facebook window the extension opened.
+- `spotter-brain.js` the rules that decide whether a post is asking for clients (generated; do not edit by hand).
+- `popup.html`, `popup.js`, `popup.css` the icon's window.

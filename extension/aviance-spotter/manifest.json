@@ -1,0 +1,42 @@
+{
+  "manifest_version": 3,
+  "name": "Aviance Spotter",
+  "short_name": "Spotter",
+  "version": "1.0.0",
+  "description": "Reads your own Facebook group feeds for posts asking for clients and shows Aviance hub alerts on this laptop. It only scrolls and reads.",
+  "minimum_chrome_version": "120",
+  "permissions": ["alarms", "storage", "notifications"],
+  "host_permissions": [
+    "https://www.facebook.com/*",
+    "https://zjbxnkpktbghhudjbxhk.supabase.co/*",
+    "https://aviance.store/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://www.facebook.com/*"],
+      "js": ["scan.js"],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ],
+  "action": {
+    "default_title": "Aviance Spotter",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "content_security_policy": {
+    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src https://zjbxnkpktbghhudjbxhk.supabase.co; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+  }
+}

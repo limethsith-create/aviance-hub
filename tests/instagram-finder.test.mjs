@@ -8,6 +8,9 @@
 //
 // The rules worth not breaking:
 //   * a company page, a coach, a job seeker or somebody abroad never gets in
+//   * neither does somebody who sells TO staffing agencies, an MLM recruiter, a student or a job feed
+//   * the people kept are ranked by evidence that they own a real, small US agency, best first;
+//     the number is evidence of fit, never a promise that anybody will buy
 //   * the finder reads public profiles and writes rows: it never messages anybody
 //   * the Apify key is read from the environment and goes nowhere but Apify
 //   * one search a day, with a ceiling on what it can cost
@@ -49,6 +52,9 @@ const judge = (row) => plain(F.igfJudge(row));
 
 const engine = fs.readFileSync(path.join(root, 'supabase/functions/ig-finder/index.ts'), 'utf8');
 const sql = fs.readFileSync(path.join(root, 'supabase/migrations/20261224_instagram_finder.sql'), 'utf8');
+const queueSql = fs.readFileSync(path.join(root, 'supabase/migrations/20261223_instagram_queue.sql'), 'utf8');
+const fitSql = fs.readFileSync(path.join(root, 'supabase/migrations/20261227_instagram_fit.sql'), 'utf8');
+const fit = (row) => plain(F.igfFit(row));
 
 test('an owner on their own account gets in, with their name, company and state read off the profile', () => {
   const v = judge({ username: 'Jane.R', fullName: 'Jane Rivera', biography: 'Founder of Apex Staffing Group. Dallas, TX. Mom of 3.', followersCount: 900 });
@@ -56,7 +62,10 @@ test('an owner on their own account gets in, with their name, company and state 
   assert.deepEqual(v.prospect, {
     handle: 'jane.r', full_name: 'Jane Rivera', company: 'Apex Staffing Group', role: 'Founder', state: 'TX',
     source_url: 'https://www.instagram.com/jane.r/', note: 'Founder of Apex Staffing Group. Dallas, TX. Mom of 3.',
+    // changed with the ranking: the row saved to ig_prospects now carries the fit number and its reasons
+    fit: 73, why: 'founder \u00b7 staffing group \u00b7 names their company',
   });
+  assert.equal(v.fit, 73); assert.equal(v.why, v.prospect.why, 'the verdict says the same as the row');
   // the display name carries a title and a job: only the person's name is kept
   const m = judge({ username: 'missmichellejones', fullName: 'Michelle Jones | International Staffing Agency Owner', biography: '✨Founder and President of @bptstaffing 📍LA', followersCount: 221 });
   assert.equal(m.ok, true);
@@ -88,6 +97,153 @@ test('a pile of profiles: each keeper once, never more than the cap', () => {
   assert.equal(F.igfPick(rows, 60).length, 12, 'twelve different people, however often they appear');
   assert.equal(F.igfPick(rows, 5).length, 5);
   assert.equal(F.igfPick(null, 5).length, 0);
+});
+
+/* ---- the ranking ---------------------------------------------------- */
+
+/* Realistic profiles, shaped the way the search returns them. Each line:
+   should they get in, a word from the reason when they should not, the profile. */
+const PROFILES = [
+  [true , "", {"username": "dana.whitfield", "fullName": "Dana Whitfield, RN", "biography": "Founder & CEO of BrightCare Staffing\nHealthcare staffing agency | Nurses, CNAs, LPNs\nCharlotte, NC", "externalUrl": "https://brightcarestaffing.com", "followersCount": 2140, "postsCount": 212, "private": false, "verified": false, "isBusinessAccount": true, "businessCategoryName": "Employment Agency"}],
+  [true , "", {"username": "marcus_delgado", "fullName": "Marcus Delgado", "biography": "Owner of Delgado Industrial Staffing. Light industrial staffing agency in Houston, TX. Girl dad x2", "externalUrl": "http://www.delgadostaffing.com/", "followersCount": 860, "postsCount": 97, "private": false, "verified": false, "isBusinessAccount": false}],
+  [true , "", {"username": "priya.itstaffing", "fullName": "Priya Raman", "biography": "Co-Founder at Northbeam Talent | IT staffing firm | Atlanta", "externalUrl": "https://northbeamtalent.com", "followersCount": 1310, "postsCount": 64, "private": false, "verified": false}],
+  [true , "", {"username": "tonyb_hires", "fullName": "Tony Bianchi", "biography": "President of Bianchi Hospitality Group. Event staffing agency, Las Vegas", "externalUrl": "https://linktr.ee/tonyb", "followersCount": 4800, "postsCount": 340}],
+  [true , "", {"username": "keisha.runs.it", "fullName": "Keisha Monroe | Staffing Agency Owner", "biography": "Wife. Mom. Owner of Monroe Staffing Solutions in Memphis", "followersCount": 612, "postsCount": 48, "private": false}],
+  [true , "", {"username": "sam.ortiz", "fullName": "Sam Ortiz", "biography": "Managing Partner at Ortiz & Vale Executive Search. Chicago.", "externalUrl": "https://ortizvale.com", "followersCount": 390, "postsCount": 31}],
+  [true , "", {"username": "lena.k", "fullName": "Lena Kowalski", "biography": "Principal, recruiting firm for skilled trades staffing. Cleveland, OH", "followersCount": 275, "postsCount": 20}],
+  [true , "", {"username": "jr_temps", "fullName": "James Rucker", "biography": "Staffing agency owner", "followersCount": 180, "postsCount": 12}],
+  [false, "own or run", {"username": "bare.texas", "fullName": "Cole Jennings", "biography": "staffing | Texas", "followersCount": 500, "postsCount": 40}],
+  [false, "not enough sign", {"username": "ceo.only", "fullName": "Rita Flores", "biography": "CEO. Staffing.", "postsCount": 9}],
+  [false, "not enough sign", {"username": "ceo.state", "fullName": "Omar Reed", "biography": "Founder. Staffing. Texas"}],
+  [true , "", {"username": "private.pat", "fullName": "Pat Lowell", "biography": "Owner, Lowell Staffing Agency. Tampa, FL", "followersCount": 320, "postsCount": 15, "private": true}],
+  [false, "not enough sign", {"username": "private.thin", "fullName": "Gina Russo", "biography": "CEO | staffing", "followersCount": 140, "private": true}],
+  [false, "not enough sign", {"username": "dormant.dave", "fullName": "Dave Kim", "biography": "Staffing founder. Ohio", "followersCount": 12, "postsCount": 0}],
+  [false, "not enough sign", {"username": "dormant.agency", "fullName": "Nia Brooks", "biography": "Founder of Brooks Nurse Staffing Agency. Baltimore", "followersCount": 8, "postsCount": 0, "private": true}],
+  [false, "own or run", {"username": "inhouse.amy", "fullName": "Amy Chen", "biography": "Senior Recruiter at Robert Half. Talent acquisition. Denver"}],
+  [false, "not enough sign", {"username": "inhouse.ceo", "fullName": "Brian Wolfe", "biography": "CEO of my own life. Technical recruiter at Insight Global staffing. Phoenix AZ", "followersCount": 900, "postsCount": 80}],
+  [false, "not enough sign", {"username": "hr.helen", "fullName": "Helen Park", "biography": "Founder of Park Candle Co. HR manager at a staffing company. Seattle", "followersCount": 700}],
+  [false, "sells to staffing agencies", {"username": "staffhub.app", "fullName": "Raj Mehta", "biography": "Founder of ShiftPilot | Staffing software for agencies | ATS + payroll. Austin, TX", "externalUrl": "https://shiftpilot.io", "followersCount": 3100, "isBusinessAccount": true}],
+  [false, "sells to staffing agencies", {"username": "leadsforstaffing", "fullName": "Kyle Brandt", "biography": "CEO at Brandt Growth. We help staffing agencies book 20 sales meetings a month. Miami, FL", "externalUrl": "https://brandtgrowth.com", "followersCount": 5200}],
+  [false, "sells to staffing agencies", {"username": "mktg.mia", "fullName": "Mia Torres", "biography": "Founder. Marketing agency for staffing firms. Dallas", "followersCount": 2200}],
+  [false, "courses or coaching", {"username": "coach.renee", "fullName": "Renee Carter", "biography": "Staffing agency owner turned mentor. I teach nurses how to start a staffing agency. Masterclass below. Atlanta", "externalUrl": "https://stan.store/renee", "followersCount": 18400}],
+  [false, "sells to staffing agencies", {"username": "ihelp.owners", "fullName": "Derek Shaw", "biography": "Founder. I help staffing owners scale to 7 figures. Tampa", "followersCount": 9000}],
+  [false, "looking for a job", {"username": "jobseeker.jo", "fullName": "Jo Bennett", "biography": "Former staffing agency owner. Open to work. Looking for my next role in recruiting. NYC"}],
+  [false, "a student", {"username": "student.sid", "fullName": "Sid Patel", "biography": "Founder of campus recruiting club. Business student, class of 2027. Staffing intern. Ohio"}],
+  [false, "network marketing", {"username": "mlm.tasha", "fullName": "Tasha Green", "biography": "CEO of my future. Recruiting moms to work from home. Join my team! Ask me how. Georgia", "followersCount": 3400}],
+  [false, "feed of job adverts", {"username": "jobs.daily.tx", "fullName": "Luis Vega", "biography": "Founder. Staffing job alerts for Texas. New jobs daily, apply now", "followersCount": 22000}],
+  [false, "company page", {"username": "randstadusa", "fullName": "Randstad USA", "biography": "Global leader in staffing. CEO Sander van 't Noordende.", "externalUrl": "https://randstadusa.com", "followersCount": 48000, "verified": true, "isBusinessAccount": true}],
+  [false, "too large", {"username": "big.brand.ceo", "fullName": "Carla Jensen", "biography": "CEO of Titan Staffing Group. Staffing agency. New York", "followersCount": 310000, "verified": true}],
+  [true , "", {"username": "mid.famous", "fullName": "Andre Wallace", "biography": "Founder of Wallace Staffing Group. Speaker. Atlanta, GA", "followersCount": 120000, "verified": true, "postsCount": 2400}],
+  [false, "outside the United States", {"username": "lon.recruits", "fullName": "Oliver Hughes", "biography": "Founder of Hughes Recruitment Agency. London, UK", "externalUrl": "https://hughesrecruitment.co.uk", "followersCount": 1500}],
+  [false, "outside the United States", {"username": "toronto.staff", "fullName": "Mei Lin", "biography": "Owner of Maple Staffing Agency | Toronto, Canada", "followersCount": 800}],
+  [true , "", {"username": "hiring.hank", "fullName": "Hank Morris", "biography": "Owner of Morris Driver Staffing. CDL staffing agency. Now hiring drivers, apply today. Nashville", "externalUrl": "https://morrisdrivers.com", "followersCount": 950, "postsCount": 120}],
+  [true , "", {"username": "nulls.nora", "fullName": "Nora Ellis", "biography": "Founder of Ellis Medical Staffing. Phoenix, AZ", "externalUrl": null, "followersCount": null, "postsCount": null, "private": null, "verified": null, "isBusinessAccount": null, "businessCategoryName": null}],
+];
+const P = Object.fromEntries(PROFILES.map(([, , row]) => [row.username, row]));
+
+test('the table: who gets in, who does not, and why', () => {
+  assert.ok(PROFILES.length >= 25);
+  for (const [ok, why, row] of PROFILES) {
+    const v = judge(row);
+    assert.equal(v.ok, ok, row.username + ': ' + JSON.stringify(v));
+    assert.ok(Number.isInteger(v.fit) && v.fit >= 0 && v.fit <= 100, row.username + ' fit ' + v.fit);
+    if (ok) {
+      assert.equal(v.prospect.fit, v.fit); assert.equal(v.prospect.why, v.why);
+      assert.equal(v.fit, fit(row).fit, 'the verdict carries the same number igfFit gives');
+      assert.ok(v.fit >= F.IGF_FIT_FLOOR, row.username);
+      assert.ok(v.why.length > 0 && v.why.length <= 140, row.username + ' why: ' + v.why);
+      assert.ok(v.why.split(' \u00b7 ').length <= 3, 'three reasons at most: ' + v.why);
+    } else {
+      assert.match(v.why, new RegExp(why), row.username);
+      assert.equal(v.prospect, null);
+    }
+  }
+});
+
+test('the floor sits in a real gap: nobody left out for thin evidence is close to anybody let in', () => {
+  const kept = PROFILES.filter(([ok]) => ok).map(([, , r]) => fit(r).fit);
+  const thin = PROFILES.filter(([ok, why]) => !ok && /not enough sign/.test(why)).map(([, , r]) => fit(r).fit);
+  assert.equal(F.IGF_FIT_FLOOR, 35);
+  assert.ok(thin.length >= 6 && kept.length >= 10);
+  assert.ok(Math.max(...thin) < 35, 'thin ones top out at ' + Math.max(...thin));
+  assert.ok(Math.min(...kept) >= 45, 'the weakest keeper is ' + Math.min(...kept) + ', well clear of the floor');
+  // a title with nothing behind it, and a title with one loose fact, are both under it
+  assert.equal(fit(P['ceo.only']).fit, 25);
+  assert.equal(fit(P['ceo.state']).fit, 33);
+});
+
+test('the order: the clearest owners first', () => {
+  const f = (name) => fit(P[name]).fit;
+  // founder of a healthcare agency with a site of her own, over a bare "staffing | Texas"
+  assert.ok(f('dana.whitfield') > f('bare.texas') + 50);
+  assert.ok(f('dana.whitfield') > f('jr_temps'), 'named agency, niche, site and place beat a bare "staffing agency owner"');
+  assert.ok(f('marcus_delgado') > f('keisha.runs.it'), 'a website and a niche count');
+  assert.ok(f('keisha.runs.it') > f('private.pat'), 'a private account ranks below an open one');
+  assert.ok(f('jr_temps') > f('mid.famous'), 'a small owner ranks above a 120,000-follower name');
+  assert.ok(f('private.pat') > f('dormant.agency'), 'private and dormant together fall under the floor');
+  assert.ok(f('inhouse.ceo') < 35 && f('hr.helen') < 35, 'an employee with a grand title is not an owner');
+  const picked = plain(F.igfPick(PROFILES.map(([, , r]) => r), 60));
+  assert.deepEqual(picked.map((p) => p.handle), ['dana.whitfield', 'marcus_delgado', 'priya.itstaffing', 'sam.ortiz', 'keisha.runs.it', 'hiring.hank', 'nulls.nora', 'tonyb_hires', 'lena.k', 'jr_temps', 'private.pat', 'mid.famous']);
+  for (let i = 1; i < picked.length; i++) assert.ok(picked[i - 1].fit >= picked[i].fit);
+  // the cut keeps the best, not the first: Dana is last in this pile and still comes out on top
+  assert.deepEqual(plain(F.igfPick(PROFILES.map(([, , r]) => r).reverse(), 3)).map((p) => p.handle), ['dana.whitfield', 'sam.ortiz', 'priya.itstaffing']);
+  // people with the same fit keep the order the search gave them
+  const same = ['c', 'a', 'b'].map((u) => ({ username: u, fullName: 'Pat Lane', biography: 'Owner of Lane Staffing. Ohio' }));
+  assert.deepEqual(plain(F.igfPick(same, 60)).map((p) => p.handle), ['c', 'a', 'b']);
+});
+
+test('the reasons are plain words, the strongest first, and the number is the sum of the table', () => {
+  const d = fit(P['dana.whitfield']);
+  assert.deepEqual(d.reasons.slice(0, 3), ['founder', 'healthcare staffing agency', 'names their company']);
+  for (const r of ['has a website', 'in NC', 'listed as an employment business', 'small-owner sized following', 'business account']) assert.ok(d.reasons.includes(r), r);
+  const W = plain(F.IGF_W);
+  assert.equal(d.fit, W.owner + W.tied + W.agency + W.niche + W.company + W.website + W.us + W.band + W.business + W.category);
+  assert.equal(judge(P['dana.whitfield']).why, 'founder \u00b7 healthcare staffing agency \u00b7 names their company');
+  // a penalty is said out loud when it is one of the three biggest things about the person
+  assert.match(judge(P['private.pat']).why, /private account/);
+  assert.match(judge(P['hiring.hank']).why, /job advert/);
+  // every weight is a whole number, and the best possible profile cannot pass 100 nor the worst go under 0
+  for (const k of Object.keys(W)) assert.ok(Number.isInteger(W[k]), k);
+  assert.equal(fit({ biography: 'recruiter', private: true, verified: true, postsCount: 0, followersCount: 3 }).fit, 0);
+  assert.equal(fit(null).fit, 0); assert.deepEqual(fit(null).reasons, []);
+});
+
+test('a field the search did not return is neither for nor against anybody', () => {
+  const base = { username: 'x', fullName: 'Nora Ellis', biography: 'Founder of Ellis Medical Staffing. Phoenix, AZ' };
+  const bare = fit(base).fit;
+  assert.equal(fit(P['nulls.nora']).fit, bare, 'nulls read as missing, not as zero followers or zero posts');
+  assert.equal(fit({ ...base, followersCount: '', postsCount: undefined, externalUrl: '', businessCategoryName: '' }).fit, bare);
+  assert.equal(fit({ ...base, private: false, verified: false, isBusinessAccount: false }).fit, bare, 'not private and not verified earn nothing');
+  assert.equal(fit({ ...base, followersCount: 80 }).fit, bare, '50 to 149 followers: nothing either way');
+  assert.equal(fit({ ...base, followersCount: 60000 }).fit, bare, '25,000 to 100,000: nothing either way');
+  const W = plain(F.IGF_W);
+  assert.equal(fit({ ...base, followersCount: 150 }).fit, bare + W.band);
+  assert.equal(fit({ ...base, followersCount: 25000 }).fit, bare + W.band);
+  assert.equal(fit({ ...base, followersCount: 49 }).fit, bare + W.tiny);
+  assert.equal(fit({ ...base, followersCount: 100001 }).fit, bare + W.huge);
+  assert.equal(fit({ ...base, postsCount: 0 }).fit, bare + W.noposts);
+  assert.equal(fit({ ...base, private: true }).fit, bare + W.private);
+  assert.equal(fit({ ...base, verified: true }).fit, bare + W.verified);
+  assert.equal(fit({ ...base, externalUrl: 'https://ellismedical.com' }).fit, bare + W.website);
+  for (const link of ['https://linktr.ee/nora', 'https://www.instagram.com/ellis', 'https://wa.me/15551234567', 'not a link'])
+    assert.equal(fit({ ...base, externalUrl: link }).fit, bare, 'not a site of their own: ' + link);
+  assert.equal(fit({ ...base, isBusinessAccount: true, businessCategoryName: 'Employment Agency' }).fit, bare + W.business + W.category);
+  assert.equal(fit({ ...base, isBusinessAccount: true, businessCategoryName: 'Beauty Salon' }).fit, bare + W.business);
+});
+
+test('the queue takes the best fit first, and nothing else about it moved', () => {
+  const body = (text) => /create or replace function public\.ig_fill_queue\(\)[\s\S]*?\nend \$\$;/.exec(text)[0];
+  const was = body(queueSql), now = body(fitSql);
+  assert.match(was, /order by created_at, id limit v_need for update skip locked/);
+  assert.equal(now, was.replace('order by created_at, id limit', 'order by fit desc, created_at, id limit'), 'the same function, with only the order changed');
+  assert.match(fitSql, /add column if not exists fit smallint not null default 100\s+check \(fit between 0 and 100\)/);
+  assert.match(fitSql, /add column if not exists why text not null default ''\s+check \(char_length\(why\) <= 200\)/);
+  assert.ok(!/drop |delete |truncate |update public\.ig_prospects set/i.test(fitSql.replace(/^--.*$/gm, '').replace(body(fitSql), '')), 'it adds; it removes and rewrites nothing');
+  // the program saves what the judge returns, so fit and why ride in with each row
+  assert.match(engine, /const picks: Row\[\] = igfPick\(rows, KEEP_MAX\)/);
+  const kept = plain(F.igfPick([P['dana.whitfield']], 5))[0];
+  assert.equal(kept.fit, 96); assert.ok(kept.why.length <= 200);
+  assert.deepEqual(Object.keys(kept).sort(), ['company', 'fit', 'full_name', 'handle', 'note', 'role', 'source_url', 'state', 'why']);
 });
 
 test('the phrases: 240 of them, four a day, none repeated for two months', () => {
@@ -141,5 +297,7 @@ test('the copy the edge function runs is this file, word for word', () => {
   assert.equal(fs.readFileSync(COPY, 'utf8'), brainTs(), 'brain.ts is stale. Run: ' + REBUILD);
   assert.match(engine, /import \{ igfTermsFor, igfPick, igfSelfTest \} from "\.\/brain\.ts"/);
   assert.ok(F.igfSelfTest().length > 5000, 'the self-test covers the rules');
+  for (const w of ['sells to staffing agencies', 'network marketing', 'looking for a job', 'a student', 'a feed of job adverts', 'not enough sign they run an agency', 'private account', 'has a website'])
+    assert.ok(F.igfSelfTest().includes(w), 'the self-test exercises: ' + w);
   assert.match(engine, /has_key: !!token/, 'it says whether a key is set, never what it is');
 });
