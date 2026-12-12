@@ -299,7 +299,7 @@ async function spSignIn(email, password){
   }
   const auth = res.ok ? spAuthFrom(j, Date.now()) : null;
   if (!auth) {
-    return {ok: false, error: res.status === 400 || res.status === 401 ? 'That email and password did not match.' : res.status === 429 ? 'Too many tries. Wait a minute and try again.' : 'The hub did not accept the sign-in (' + res.status + ').'};
+    return {ok: false, error: res.status === 400 || res.status === 401 ? 'That email and password did not match. Use the same ones you sign in with at aviance.store.' : res.status === 429 ? 'Too many tries. Wait a minute and try again.' : 'The hub did not accept the sign-in (' + res.status + ').'};
   }
   if (!auth.email) auth.email = mail.slice(0, 200);
   await stSet({auth, signedOutNotified: false});
