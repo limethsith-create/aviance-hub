@@ -15,7 +15,8 @@
 
    Three tabs:
      Today     the queue, the people already messaged, and who replied
-     People    the pool: add one, paste many, see who is left
+     People    the pool: the finder that fills it by itself, add one, paste
+               many, see who is left
      Message   the words (with {a|b} choices so no two read alike), and
                how many a day
 
@@ -39,7 +40,7 @@ const IG_COLS = 'id,handle,full_name,first_name,company,role,state,tz,note,statu
 
 function igBlank(){
   return {
-    settings: null, queue: null, sent: null, people: null, counts: null,
+    settings: null, queue: null, sent: null, people: null, counts: null, runs: null,
     err: '', loaded: false, seq: 0, timer: null,
     tab: 'today',
     note: {},        /* what each part last told the owner: {text, bad} */
@@ -122,8 +123,13 @@ function igRand(seed){
 /* The message for one person. The {a|b} choices and {{first_name|there}}
    blanks are filled by the same writer the emails use (sender-brain.js). */
 function igMessage(p, template, shift){
-  const tpl = String(template == null ? '' : template);
   const lead = {first_name: (p && p.first_name) || '', company: (p && p.company) || '', email: '', custom: {state: (p && p.state) || ''}};
+  /* [[...]] is said only when every {{blank}} inside it can be filled, so
+     "[[, saw you run {{company}}]]" vanishes for a person with no company */
+  const tpl = String(template == null ? '' : template).replace(/\[\[([\s\S]*?)\]\]/g, (m, seg) => {
+    const names = [...seg.matchAll(/\{\{\s*([a-z_]+)\s*(?:\|[^{}]*)?\}\}/gi)].map(x => x[1].toLowerCase());
+    return names.every(n => String(n === 'state' ? lead.custom.state : lead[n] || '').trim()) ? seg : '';
+  });
   const rand = igRand(((p && Number(p.id)) || 1) * 7919 + (Number(shift) || 0));
   if (typeof snbRender === 'function') {
     try {
@@ -241,12 +247,13 @@ async function igLoad(nowMs){
   const seq = ++ig.seq;
   const now = Number(nowMs == null ? Date.now() : nowMs);
   const since = new Date(now - 14 * 86400000).toISOString();
-  const [s, q, sent, people, cNew, cSent, cRep, cSkip] = await Promise.all([
+  const [s, q, sent, people, cNew, cSent, cRep, cSkip, runs] = await Promise.all([
     igRun(() => sb.from('ig_settings').select('*').eq('id', 1).maybeSingle()),
     igRun(() => sb.from('ig_prospects').select(IG_COLS).eq('status', 'queued').order('id', {ascending: true}).limit(100)),
     igRun(() => sb.from('ig_prospects').select(IG_COLS).in('status', ['sent', 'replied']).gte('sent_at', since).order('sent_at', {ascending: false}).limit(300)),
     igRun(() => sb.from('ig_prospects').select(IG_COLS).eq('status', 'new').order('id', {ascending: true}).limit(100)),
     igCount('new'), igCount('sent'), igCount('replied'), igCount('skipped'),
+    igRun(() => sb.from('ig_finder_runs').select('id,day,started_at,terms,status,found,kept,added,note').order('id', {ascending: false}).limit(5)),
   ]);
   if (seq !== ig.seq) return igOk(null);
   ig.loaded = true;
@@ -256,6 +263,7 @@ async function igLoad(nowMs){
   ig.sent = sent.ok ? (sent.data || []) : null;
   ig.people = people.ok ? (people.data || []) : null;
   ig.counts = {new: cNew, sent: cSent, replied: cRep, skipped: cSkip};
+  ig.runs = runs.ok ? (runs.data || []) : null;   /* null: the finder is not set up in this database yet */
   return ig.err ? igErr(ig.err) : igOk(null);
 }
 
@@ -361,6 +369,30 @@ async function igSaveMessage(ev){
   if (!r.ok) return igSay('message', r.error, true);
   await igLoad();
   return igSay('message', 'Saved.', false);
+}
+
+/* What the finder costs at Apify's price for the free plan: $2.70 per 1,000
+   profiles read. A month of days, in whole dollars. */
+function igFinderCost(perDay){
+  const n = Math.max(0, Number(perDay) || 0);
+  return Math.round(n * 30 * 2.7 / 1000);
+}
+
+async function igSaveFinder(ev){
+  if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+  const n = Math.round(Number(igVal('igFinderN')));
+  if (!(n >= 20 && n <= 250)) return igSay('finder', 'Between 20 and 250 profiles a day.', true);
+  const r = await igRun(() => sb.from('ig_settings').update({finder_results_per_day: n, updated_at: new Date().toISOString()}).eq('id', 1));
+  if (!r.ok) return igSay('finder', r.error, true);
+  await igLoad();
+  return igSay('finder', 'Saved.', false);
+}
+
+async function igSetFinder(on){
+  const r = await igRun(() => sb.from('ig_settings').update({finder_enabled: !!on, updated_at: new Date().toISOString()}).eq('id', 1));
+  if (!r.ok) return igSay('finder', r.error, true);
+  await igLoad();
+  return igSay('finder', on ? 'On. It searches once a day.' : 'Off. Nobody new is found until you turn it on.', false);
 }
 
 async function igSetEnabled(on){
@@ -503,6 +535,41 @@ function igPeopleHtml(){
   return `<div class="section-head"><b>The pool</b><span class="ig-sub">${igNum(c.new)} left \u00b7 ${igNum(c.sent)} sent · ${igNum(c.replied)} replied · ${igNum(c.skipped)} skipped</span></div>${list}`;
 }
 
+/* What the last search did, in a sentence. */
+function igRunLine(r){
+  if (!r) return 'It has not searched yet. The first search starts within a day.';
+  const when = String(r.day || '').slice(5);
+  if (r.status === 'running') return 'Searching now (' + when + '). The people it finds appear here within the hour.';
+  if (r.status === 'failed') return 'The search on ' + when + ' did not work. ' + (r.note || 'It will try again tomorrow.');
+  return 'On ' + when + ' it read ' + (Number(r.found) || 0) + ' profiles and added ' + (Number(r.added) || 0)
+    + ((Number(r.added) || 0) === 1 ? ' owner.' : ' owners.') + (r.note ? ' ' + r.note : '');
+}
+
+/* The finder: the part that fills the pool by itself. */
+function igFinderHtml(){
+  if (ig.err || !ig.loaded) return '';
+  if (ig.runs === null) return '';
+  const s = ig.settings || {};
+  const on = !!s.finder_enabled;
+  const n = Number(s.finder_results_per_day) || 100;
+  const last = ig.runs[0];
+  const key = last && last.status === 'failed' && /key|APIFY_TOKEN/i.test(String(last.note || ''));
+  return `${igNoteHtml('finder')}<div class="card ig-form ig-finder${on ? ' ig-on' : ''}">
+    <div class="ig-status-top"><h4>Finding people by itself</h4>
+      ${on ? `<button type="button" class="btn ghost" onclick="igSetFinder(false)">Turn off</button>`
+           : `<button type="button" class="btn" onclick="igSetFinder(true)">Turn on</button>`}</div>
+    <p class="ig-hint">${on ? 'Once a day it searches Instagram for people whose own profile says they own or run a US staffing agency, and adds them to the pool. Company pages, coaches and people outside the US are left out.'
+      : 'Off. The pool only grows when you add people yourself.'}</p>
+    <p class="ig-note${last && last.status === 'failed' ? ' ig-bad' : ''}" role="status">${igEsc(igRunLine(last))}</p>
+    ${key || !ig.runs.length ? `<p class="ig-hint">It needs your Apify key to search. In Supabase, open Edge Functions, then Secrets, and add one named <span class="fig">APIFY_TOKEN</span>. Paste the key there and nowhere else.</p>` : ''}
+    <form onsubmit="igSaveFinder(event);return false">
+      <div class="field ig-narrow"><label for="igFinderN">Profiles to read a day (20 to 250)</label><input id="igFinderN" type="number" min="20" max="250" step="10" inputmode="numeric" value="${n}"></div>
+      <p class="ig-hint">Apify charges for each profile read: about $${igFinderCost(n)} a month at ${n} a day. Most profiles read are not owners, so expect a handful of new people a day.</p>
+      <div class="ig-act"><button type="submit" class="btn ghost">Save</button></div>
+    </form>
+  </div>`;
+}
+
 function igAddHtml(){
   if (ig.err || !ig.loaded) return '';
   return `${igNoteHtml('people')}
@@ -551,11 +618,12 @@ const IG_HOSTS = [
   ['igTabsHost', igTabsHtml],
   ['igTodayHost', igTodayHtml],
   ['igSentHost', igSentHtml],
+  ['igFinderHost', igFinderHtml],
   ['igAddHost', igAddHtml],
   ['igPeopleHost', igPeopleHtml],
   ['igMessageHost', igMessageHtml],
 ];
-const IG_PANES = {today: ['igTodayHost', 'igSentHost'], people: ['igAddHost', 'igPeopleHost'], message: ['igMessageHost']};
+const IG_PANES = {today: ['igTodayHost', 'igSentHost'], people: ['igFinderHost', 'igAddHost', 'igPeopleHost'], message: ['igMessageHost']};
 
 /* A host is redrawn only when its HTML changed, and never under somebody's
    typing unless they pressed something themselves. */

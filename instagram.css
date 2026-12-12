@@ -57,6 +57,12 @@
 .ig-rowacts{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .btn.ig-sm{min-height:36px;padding:6px 10px;font-size:var(--fs-min)}
 
+/* the finder */
+.ig-finder{border-left:4px solid var(--border)}
+.ig-finder.ig-on{border-left-color:var(--green,#1B7F4B)}
+.ig-finder h4{margin:0}
+.ig-finder .ig-note{margin-top:10px;font-weight:600}
+
 /* forms */
 .ig-form{padding:20px}
 .ig-form h4{margin:0 0 10px}

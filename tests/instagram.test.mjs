@@ -114,6 +114,57 @@ test('the message: the offer is in it, the name is filled, and nothing in braces
   assert.equal(msg({ id: 9, first_name: 'Ann' }), msg({ id: 9, first_name: 'Ann' }), 'one person always gets the same wording');
 });
 
+test('the company line is said only to somebody whose company is known', () => {
+  const { run } = shell();
+  const tpl = /E'(Hey \{\{first_name\|there\}\}\[\[[\s\S]*?)'\s*\nwhere id = 1/.exec(read('supabase/migrations/20261224_instagram_finder.sql'))[1].replace(/''/g, "'").replace(/\\n/g, '\n');
+  const msg = (p) => run(`igMessage(${JSON.stringify(p)}, ${JSON.stringify(tpl)})`);
+  for (let id = 1; id <= 40; id++) {
+    const withCo = msg({ id, first_name: 'Jane', company: 'Apex Staffing Group' });
+    assert.ok(withCo.startsWith('Hey Jane, saw you run Apex Staffing Group. '), withCo);
+    const without = msg({ id, first_name: 'Jane', company: '' });
+    assert.ok(without.startsWith('Hey Jane. '), without);
+    const nobody = msg({ id, first_name: '', company: '' });
+    assert.ok(nobody.startsWith('Hey there. '), nobody);
+    for (const m of [withCo, without, nobody]) {
+      assert.ok(!/[{}|\[\]]/.test(m), 'no braces or brackets reach the person: ' + m);
+      assert.match(m, /: we book staffing agencies 10 qualified sales meetings a month\. If we [a-z' 0-9]+, we pay you \$7,000\./);
+    }
+  }
+});
+
+test('the finder card: what it did, what it costs, and where the key goes', async () => {
+  const settings = { id: 1, enabled: true, daily_target: 20, window_start: '07:00:00', window_end: '22:00:00', message: TEMPLATE, finder_enabled: true, finder_results_per_day: 100, finder_min_pool: 60 };
+  let runs = [];
+  const { run, calls, field } = shell((q) => {
+    if (q.table === 'ig_settings') return { data: settings, error: null };
+    if (q.table === 'ig_finder_runs') return { data: runs, error: null };
+    if (q.opts && q.opts.head) return { data: null, error: null, count: 0 };
+    return { data: [], error: null };
+  });
+  await run('igLoad()');
+  let html = run('igFinderHtml()');
+  assert.match(html, /It has not searched yet/);
+  assert.match(html, /secret|Secrets/); assert.match(html, /APIFY_TOKEN/);
+  assert.match(html, /about \$8 a month at 100 a day/);
+  assert.ok(!/<input[^>]*type="password"/.test(html), 'the key is never typed into the hub');
+  runs = [{ id: 2, day: '2026-12-14', status: 'done', found: 87, kept: 9, added: 7, note: '' }];
+  await run('igLoad()');
+  html = run('igFinderHtml()');
+  assert.match(html, /On 12-14 it read 87 profiles and added 7 owners\./);
+  assert.ok(!/APIFY_TOKEN/.test(html), 'no key reminder once a search has worked');
+  runs = [{ id: 3, day: '2026-12-15', status: 'failed', found: 0, kept: 0, added: 0, note: 'Apify did not accept the key. Check the APIFY_TOKEN secret in Supabase.' }];
+  await run('igLoad()');
+  assert.match(run('igFinderHtml()'), /The search on 12-15 did not work\. Apify did not accept the key/);
+  assert.equal(run('igFinderCost(250)'), 20); assert.equal(run('igFinderCost(20)'), 2);
+  // the daily number has a floor and a ceiling
+  calls.length = 0; field('igFinderN', '500');
+  assert.equal(plain(await run('igSaveFinder()')).ok, false);
+  assert.ok(!calls.some((c) => c.op === 'update'));
+  field('igFinderN', '150');
+  assert.equal(plain(await run('igSaveFinder()')).ok, true);
+  assert.equal(calls.find((c) => c.op === 'update').patch.finder_results_per_day, 150);
+});
+
 test('nobody is offered outside daytime on their own clock', () => {
   const { run } = shell();
   const when = (tz, iso) => plain(run(`igWhen({tz:${JSON.stringify(tz)}}, {window_start:'07:00:00', window_end:'22:00:00'}, ${Date.parse(iso)})`));
