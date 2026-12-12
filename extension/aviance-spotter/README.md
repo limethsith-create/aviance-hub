@@ -43,3 +43,19 @@ Go to `chrome://extensions` and press the reload arrow on the Aviance Spotter ca
 - `scan.js` the reader that runs in the Facebook window the extension opened.
 - `spotter-brain.js` the rules that decide whether a post is asking for clients (generated; do not edit by hand).
 - `popup.html`, `popup.js`, `popup.css` the icon's window.
+
+## Reading in the background
+
+Chrome tells a page when its tab is in the background, and Facebook then stops
+loading the feed. Measured on the live site: six scrolls while the page believed
+it was hidden added no posts at all; the same six scrolls believing it was
+visible took the feed from 6 posts to 20.
+
+So `awake.js` keeps the one page the add-on opens believing it is on screen.
+It runs only on a page whose address carries the add-on's own marker, so every
+Facebook page you open yourself is untouched. It reads nothing and sends
+nothing. The report to the hub still carries the tab's real state, so if this
+ever stops working the hub's last-scan line says "feed did not load".
+
+That is what lets scans run in a background tab without a window ever coming in
+front of what you are doing.

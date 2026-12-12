@@ -2,10 +2,14 @@
   "manifest_version": 3,
   "name": "Aviance Spotter",
   "short_name": "Spotter",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Reads your own Facebook group feeds for posts asking for clients and shows Aviance hub alerts on this laptop. It only scrolls and reads.",
   "minimum_chrome_version": "120",
-  "permissions": ["alarms", "storage", "notifications"],
+  "permissions": [
+    "alarms",
+    "storage",
+    "notifications"
+  ],
   "host_permissions": [
     "https://www.facebook.com/*",
     "https://zjbxnkpktbghhudjbxhk.supabase.co/*",
@@ -16,8 +20,23 @@
   },
   "content_scripts": [
     {
-      "matches": ["https://www.facebook.com/*"],
-      "js": ["scan.js"],
+      "matches": [
+        "https://www.facebook.com/*"
+      ],
+      "js": [
+        "awake.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": false,
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://www.facebook.com/*"
+      ],
+      "js": [
+        "scan.js"
+      ],
       "run_at": "document_idle",
       "all_frames": false
     }

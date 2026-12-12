@@ -24,18 +24,28 @@ const SUPA_URL = 'https://zjbxnkpktbghhudjbxhk.supabase.co';
 const SUPA_KEY = 'sb_publishable_WV4FANV2hNsmbzK3DbiLFg_9bjiB8Z1';
 const HUB_URL = 'https://aviance.store/';
 
-/* Where a scan page opens: 'window' (its own small unfocused window;
-   Facebook stops drawing feeds in hidden tabs) or 'tab' (a background tab). */
-const SCAN_SURFACE = 'window';
+/* Where a scan page opens: 'tab' (a background tab in the window already open,
+   which never comes in front of anything) or 'window' (its own small unfocused
+   window). A background tab is the quiet one and is what we use.
+
+   Chrome tells a page when it is in the background, and Facebook then stops
+   loading the feed: measured on the live site, six scrolls while the page
+   believed it was hidden added no posts at all, and the same six scrolls
+   believing it was visible took the feed from 6 posts to 20. awake.js keeps
+   the ONE page we open believing it is on screen, which is what makes reading
+   from a background tab work. */
+const SCAN_SURFACE = 'tab';
 const SCAN_WINDOW = {width: 480, height: 800, left: 0, top: 0};
 
-const FB_FEED_URL = 'https://www.facebook.com/groups/feed/';
+/* The marker that tells awake.js this is our page and not one of his. */
+const SP_AWAKE = '#avsawake';
+const FB_FEED_URL = 'https://www.facebook.com/groups/feed/' + SP_AWAKE;
 const SP_MIN_INTERVAL = 20, SP_DEFAULT_INTERVAL = 30, SP_MAX_INTERVAL = 1440;   /* minutes */
 const SP_JITTER_MS = 4 * 60 * 1000;
 const SP_DEFAULT_EXTRA = 8, SP_MAX_EXTRA = 12;
 /* Every 6 hours, read the owner's list of groups. The feed only shows the groups that
    posted lately, so without this a quiet group is never known about and never visited. */
-const SP_JOINS_URL = 'https://www.facebook.com/groups/joins/';
+const SP_JOINS_URL = 'https://www.facebook.com/groups/joins/' + SP_AWAKE;
 const SP_JOINS_EVERY_MS = 6 * 3600 * 1000;
 const SP_PAGE_TIMEOUT_MS = 75 * 1000;
 const SP_GAP_MIN_MS = 20 * 1000, SP_GAP_MAX_MS = 40 * 1000;
@@ -116,7 +126,7 @@ function spCapKeys(keys, cap){
   return out.reverse();
 }
 function spGroupUrl(id){
-  return SP_GROUP_ID_RE.test(String(id || '')) ? 'https://www.facebook.com/groups/' + id + '/?sorting_setting=CHRONOLOGICAL' : '';
+  return SP_GROUP_ID_RE.test(String(id || '')) ? 'https://www.facebook.com/groups/' + id + '/?sorting_setting=CHRONOLOGICAL' + SP_AWAKE : '';
 }
 /* Which single groups get a direct look this time: the ones looked at
    longest ago (never looked at first). groups = {id: {name, seenAt, lastDirect}}. */
@@ -233,7 +243,11 @@ function spScanNote(pages){
       : p.feed_found ? 'feed was empty' : 'feed did not load';
     if (!problems.includes(why)) problems.push(why);
   }
-  if (!problems.length) return 'ok';
+  if (!problems.length) {
+    /* every page read fine. Say so when they were read while out of sight: that is
+       awake.js doing its job, and the day it stops this line goes away. */
+    return list.every(p => p.visibility === 'hidden') ? 'ok (read in the background)' : 'ok';
+  }
   return (problems.join('; ') + ' (' + good + ' of ' + list.length + ' pages read)').slice(0, 200);
 }
 
