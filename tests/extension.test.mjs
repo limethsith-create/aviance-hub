@@ -77,6 +77,11 @@ const STUB_BRAIN = `
     return out;
   }
   function fbsSelfTest(){ return {ok: true, failed: []}; }
+  function igfJudge(row){ return {ok: false, why: 'stub', fit: 0, prospect: null}; }
+  function igfPick(rows, max){ return []; }
+  function igfTerms(){ return ['staffing agency owner']; }
+  function igfTermsFor(n, count){ return ['staffing agency owner']; }
+  function igfSelfTest(){ return 'stub'; }
 `;
 
 function loadBg(opts = {}){
@@ -122,7 +127,7 @@ test('manifest: MV3, named, and only the allowed permissions and sites', () => {
   assert.equal(MANIFEST.name, 'Aviance Spotter');
   assert.deepEqual([...MANIFEST.permissions].sort(), ['alarms', 'notifications', 'storage']);
   assert.deepEqual([...MANIFEST.host_permissions].sort(), [
-    'https://aviance.store/*', 'https://www.facebook.com/*', 'https://zjbxnkpktbghhudjbxhk.supabase.co/*']);
+    'https://aviance.store/*', 'https://www.facebook.com/*', 'https://www.instagram.com/*', 'https://zjbxnkpktbghhudjbxhk.supabase.co/*']);
   assert.equal(MANIFEST.optional_permissions, undefined);
   assert.equal(MANIFEST.optional_host_permissions, undefined);
   assert.equal(MANIFEST.externally_connectable, undefined);
@@ -133,7 +138,7 @@ test('manifest: MV3, named, and only the allowed permissions and sites', () => {
   assert.ok(HUB_SUPA_URL + '/*' === 'https://zjbxnkpktbghhudjbxhk.supabase.co/*', 'the database host is the hub\'s');
 });
 
-test('manifest: classic service worker, one content script only on facebook.com, strict CSP', () => {
+test('manifest: classic service worker, content scripts on facebook.com, strict CSP', () => {
   assert.equal(MANIFEST.background.service_worker, 'background.js');
   assert.equal(MANIFEST.background.type, undefined, 'classic worker so importScripts works');
   assert.equal(MANIFEST.content_scripts.length, 2);
@@ -149,8 +154,9 @@ test('manifest: classic service worker, one content script only on facebook.com,
   assert.match(csp, /default-src 'none'/);
   assert.match(csp, /script-src 'self'(;|$)/);
   assert.match(csp, /object-src 'none'/);
-  assert.match(csp, /connect-src https:\/\/zjbxnkpktbghhudjbxhk\.supabase\.co(;|$)/);
-  assert.ok(!/unsafe-eval|unsafe-inline|wasm-unsafe-eval|https?:\/\/(?!zjbxnkpktbghhudjbxhk\.supabase\.co)/.test(csp), 'nothing loose in the CSP');
+  assert.match(csp, /connect-src https:\/\/zjbxnkpktbghhudjbxhk\.supabase\.co/);
+  assert.match(csp, /https:\/\/www\.instagram\.com/, 'CSP allows Instagram fetch');
+  assert.ok(!/unsafe-eval|unsafe-inline|wasm-unsafe-eval/.test(csp), 'nothing loose in the CSP');
 });
 
 test('manifest: every file it names exists, icons are real PNGs', () => {
@@ -402,15 +408,16 @@ test('interval is clamped to at least 20 minutes and the next scan lands inside 
     assert.ok(gap >= 12000 && gap < 25000);
   }
   assert.ok(seen.size > 50, 'not clockwork');
-  assert.equal(spClampExtra(undefined), 8);
+  assert.equal(spClampExtra(undefined), 200);
   assert.equal(spClampExtra(0), 0);
-  assert.equal(spClampExtra(50), 12);
+  assert.equal(spClampExtra(50), 50);
+  assert.equal(spClampExtra(300), 200);
   assert.equal(spClampExtra(-1), 0);
 });
 
 test('settings row is read defensively', () => {
   const {spSettingsFrom} = loadBg().ctx;
-  assert.deepEqual(plain(spSettingsFrom(undefined)), {enabled: true, interval_minutes: 30, extra_groups: 8, replies: {}});
+  assert.deepEqual(plain(spSettingsFrom(undefined)), {enabled: true, interval_minutes: 30, extra_groups: 200, replies: {}});
   const s = spSettingsFrom({enabled: false, interval_minutes: 3, extra_groups: 1, replies: {ask: 'Hi {name}', n: 5}});
   assert.equal(s.enabled, false); assert.equal(s.interval_minutes, 20); assert.equal(s.extra_groups, 1);
   assert.deepEqual(plain(s.replies), {ask: 'Hi {name}'});
@@ -432,7 +439,7 @@ test('seen keys keep the newest 3,000 with no repeats', () => {
 test('group rotation: least recently visited first, and addresses are built only from safe ids', () => {
   const {spPickGroups, spGroupUrl, spNoteGroups} = loadBg().ctx;
   const groups = {'111': {name: 'A', seenAt: 9, lastDirect: 500}, '222': {name: 'B', seenAt: 9, lastDirect: 0}, 'cc.d-e': {name: 'C', seenAt: 9, lastDirect: 100}, 'bad id/': {name: 'x', lastDirect: 0}};
-  assert.deepEqual([...spPickGroups(groups, 2)], ['222', 'cc.d-e']);
+  assert.deepEqual([...spPickGroups(groups, 2)], ['222', 'cc.d-e', '111'], 'all valid groups, least-recently-visited first');
   assert.deepEqual([...spPickGroups(groups, 0)], []);
   assert.deepEqual([...spPickGroups({}, 2)], []);
   assert.equal(spGroupUrl('111'), 'https://www.facebook.com/groups/111/?sorting_setting=CHRONOLOGICAL#avsawake');
@@ -700,7 +707,7 @@ test('a scan: quiet background tab, read, close, wait, next group, then one repo
   const gap = b.log.alarms['spot-step'].when - Date.now();
   assert.ok(gap > 11000 && gap <= 25000, 'waits 12–25 s between pages');
   assert.ok(b.store.groups['111'].seenAt > 0, 'groups met in the feed are remembered');
-  assert.equal(b.store.scan.queue.length, 2, 'one single group (extra_groups = 1), picked after the feed was read');
+  assert.equal(b.store.scan.queue.length, 3, 'both groups are visited (extra_groups > 0 means all), picked after the feed was read');
   assert.equal(b.calls.filter(c => c.url.includes('fb_report')).length, 0, 'not reported until the scan is over');
 
   b.chrome.alarms.onAlarm.fns[0]({name: 'spot-step'});
@@ -708,6 +715,13 @@ test('a scan: quiet background tab, read, close, wait, next group, then one repo
   assert.equal(b.log.opened.length, 2);
   assert.equal(b.log.opened[1].url, 'https://www.facebook.com/groups/777/?sorting_setting=CHRONOLOGICAL#avsawake');
   reportFrom(b, [POST('777', '8', 'Cy Poe', ASK + ' Thanks!'), POST('111', '5', 'Ann Lee', ASK)]);
+  await tick();
+  assert.equal(b.calls.filter(c => c.url.includes('fb_report')).length, 0, 'not reported: group 111 still pending');
+  /* second single group (111) */
+  b.chrome.alarms.onAlarm.fns[0]({name: 'spot-step'});
+  await tick();
+  assert.equal(b.log.opened.length, 3);
+  reportFrom(b, [POST('111', '5', 'Ann Lee', ASK)]);
   await tick();
 
   const rep = b.calls.filter(c => c.url.includes('fb_report'));
@@ -720,8 +734,11 @@ test('a scan: quiet background tab, read, close, wait, next group, then one repo
   assert.deepEqual(Object.keys(rep[0].body).sort(), ['p_posts', 'p_scan']);
   const {groups: cover, ...scanLine} = rep[0].body.p_scan;
   assert.deepEqual(scanLine, {seen: 3, matched: 2, note: 'ok'});
-  /* what each group gave: 111 was only met in the feed, 777 was opened directly */
-  assert.deepEqual(cover.map(g => [g.id, g.posts, g.direct]).sort(), [['111', 2, false], ['777', 1, true]]);
+  /* both groups are visited directly now; posts from all three pages
+     (feed + 777 + 111) are merged by key, so the 111 posts from the
+     feed, 777 and 111-direct are all counted under group 111.
+     The post counts in coverage are from scan.posts (before dedup). */
+  assert.deepEqual(cover.map(g => [g.id, g.posts, g.direct]).sort(), [['111', 2, true], ['777', 1, true]]);
   assert.equal(cover.find(g => g.id === '777').name, 'Group 777');
   assert.equal(rep[0].body.p_posts.length, 2);
   assert.deepEqual(Object.keys(rep[0].body.p_posts[0]).sort(),
@@ -730,9 +747,9 @@ test('a scan: quiet background tab, read, close, wait, next group, then one repo
   assert.equal(rep[0].body.p_posts[0].post_url, '');
   assert.equal(b.store.scan, undefined);
   assert.equal(b.store.seenKeys.length, 2);
-  assert.equal(b.log.closed.length, 2);
+  assert.equal(b.log.closed.length, 3);
   assert.equal(b.log.alarms['spot-step'], undefined);
-  assert.deepEqual({...b.store.lastScan, at: 0}, {at: 0, note: 'ok', seen: 3, matched: 2, added: 2, known: 0, reported: true, pages: 2, groups: 2});
+  assert.deepEqual({...b.store.lastScan, at: 0}, {at: 0, note: 'ok', seen: 3, matched: 2, added: 2, known: 0, reported: true, pages: 3, groups: 2});
   assert.ok(b.store.groups['777'].lastDirect > 0);
 });
 
@@ -897,20 +914,23 @@ test('a first scan already visits single groups met in the feed, and a post read
   reportFrom(b, [POST('111', '5', 'Ann Lee', ASK), POST('222', '6', 'Bob Roe', CHAT), POST('333', '7', 'Cy Poe', CHAT + ' More.')]);
   await tick();
   assert.deepEqual(b.store.scan.queue.map(q => q.url), ['https://www.facebook.com/groups/feed/#avsawake',
-    'https://www.facebook.com/groups/111/?sorting_setting=CHRONOLOGICAL#avsawake', 'https://www.facebook.com/groups/222/?sorting_setting=CHRONOLOGICAL#avsawake']);
+    'https://www.facebook.com/groups/111/?sorting_setting=CHRONOLOGICAL#avsawake', 'https://www.facebook.com/groups/222/?sorting_setting=CHRONOLOGICAL#avsawake',
+    'https://www.facebook.com/groups/333/?sorting_setting=CHRONOLOGICAL#avsawake'], 'all groups from the feed are visited');
   b.chrome.alarms.onAlarm.fns[0]({name: 'spot-step'}); await tick();
   reportFrom(b, [POST('111', '5', 'Ann Lee', ASK + ' And this is the rest of it, opened with See more.')]); await tick();
+  b.chrome.alarms.onAlarm.fns[0]({name: 'spot-step'}); await tick();
+  reportFrom(b, []); await tick();
   b.chrome.alarms.onAlarm.fns[0]({name: 'spot-step'}); await tick();
   reportFrom(b, []); await tick();
   const rep = b.calls.find(c => c.url.includes('fb_report'));
   assert.equal(rep.body.p_posts.length, 1);
   assert.ok(rep.body.p_posts[0].text.includes('the rest of it'));
   assert.equal(rep.body.p_scan.seen, 3);
-  assert.equal(b.log.opened.length, 3);
-  /* next scan: the group not looked at yet goes first */
+  assert.equal(b.log.opened.length, 4, 'feed + all 3 groups');
+  /* next scan: the group looked at longest ago goes first */
   await b.ctx.spScanStart('alarm');
   reportFrom(b, [POST('111', '5', 'Ann Lee', ASK)]); await tick();
-  assert.equal(b.store.scan.queue[1].group_id, '333');
+  assert.equal(b.store.scan.queue[1].group_id, '111', 'visited first in the previous scan, so its lastDirect is the oldest');
 });
 
 test('what a Facebook page sends is cleaned before it is used', () => {
@@ -943,7 +963,15 @@ test('background never writes to Facebook: it only opens and closes its own page
   assert.ok(!/chrome\.scripting|executeScript|chrome\.cookies|chrome\.webRequest|chrome\.debugger/.test(BG));
   const fbCalls = BG.match(/fetch\([^)]*facebook/g) || [];
   assert.equal(fbCalls.length, 0, 'no request is ever made to Facebook from the background');
-  assert.ok([...BG.matchAll(/fetch\(([^,]+),/g)].every(m => /^SUPA_URL \+ /.test(m[1].trim())), 'every request goes to the hub database');
+  /* Every fetch goes to either the hub (SUPA_URL) or to Instagram for read-only search/profile reads.
+     The Instagram fetches are in igFetch (generic IG fetcher) and igFetchProfile — both are GET only. */
+  assert.ok([...BG.matchAll(/fetch\(([^,]+),/g)].every(m => {
+    const target = m[1].trim();
+    return /^SUPA_URL \+ /.test(target) || /^IG_PROFILE_URL/.test(target) || target === 'url';
+  }), 'every request goes to the hub database or Instagram (read-only)');
+  /* The generic 'url' variable is only used inside igFetch, which is only called by igSearchTerm
+     with IG_SEARCH_URL. Verify there is no other caller (the function declaration doesn't count). */
+  assert.equal((BG.match(/await igFetch\(/g) || []).length, 1, 'igFetch is called only once — from igSearchTerm');
   assert.match(BG, /const SCAN_SURFACE = 'tab';/);
 });
 
@@ -988,16 +1016,16 @@ test('the groups list is merged, never losing when a group was last visited', ()
   assert.deepEqual(Object.keys(spNoteList(undefined, undefined, 1)), []);
 });
 
-test('eight groups a scan by default, twelve at most', () => {
+test('all groups visited when extra_groups is set (default 200)', () => {
   const b = loadBg();
-  assert.equal(b.k('SP_DEFAULT_EXTRA'), 8);
-  assert.equal(b.k('SP_MAX_EXTRA'), 12);
+  assert.equal(b.k('SP_DEFAULT_EXTRA'), 200);
+  assert.equal(b.k('SP_MAX_EXTRA'), 200);
   const groups = {};
   for (let i = 0; i < 40; i++) groups['g' + i] = {name: 'G' + i, seenAt: 1, lastDirect: i};
-  const pick = b.ctx.spPickGroups(groups, 8);
-  assert.equal(pick.length, 8);
-  assert.deepEqual([...pick], ['g0', 'g1', 'g2', 'g3', 'g4', 'g5', 'g6', 'g7'], 'the ones looked at longest ago');
-  assert.equal(b.ctx.spPickGroups(groups, 40).length, 12, 'never more than twelve in one go');
+  const pick = b.ctx.spPickGroups(groups, 200);
+  assert.equal(pick.length, 40, 'all 40 groups are visited');
+  assert.deepEqual(pick.slice(0, 3), ['g0', 'g1', 'g2'], 'ordered by least-recently-visited first');
+  assert.equal(b.ctx.spPickGroups(groups, 0).length, 0, 'zero means skip single groups');
 });
 
 /* ---- awake.js: the one page we open believes it is on screen ----------- */

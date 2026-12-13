@@ -42,7 +42,7 @@ const SP_AWAKE = '#avsawake';
 const FB_FEED_URL = 'https://www.facebook.com/groups/feed/' + SP_AWAKE;
 const SP_MIN_INTERVAL = 20, SP_DEFAULT_INTERVAL = 30, SP_MAX_INTERVAL = 1440;   /* minutes */
 const SP_JITTER_MS = 4 * 60 * 1000;
-const SP_DEFAULT_EXTRA = 8, SP_MAX_EXTRA = 12;
+const SP_DEFAULT_EXTRA = 200, SP_MAX_EXTRA = 200;
 /* Every 6 hours, read the owner's list of groups. The feed only shows the groups that
    posted lately, so without this a quiet group is never known about and never visited. */
 const SP_JOINS_URL = 'https://www.facebook.com/groups/joins/' + SP_AWAKE;
@@ -58,6 +58,17 @@ const SP_LINK_RE = /^#[A-Za-z0-9_/.:-]{1,160}$/;
 const SP_GROUP_ID_RE = /^[A-Za-z0-9._-]{1,80}$/;
 const SP_KINDS = {fb_lead: 'Facebook lead', ig_queue: 'Instagram list ready', sender_reply: 'Email reply'};
 const ALARM_SCAN = 'spot-scan', ALARM_STEP = 'spot-step', ALARM_TICK = 'spot-alerts';
+const ALARM_IG = 'spot-ig';
+
+/* ---- Instagram scan constants ----------------------------------------- */
+const IG_SEARCH_URL = 'https://www.instagram.com/web/search/topsearch/';
+const IG_PROFILE_URL = 'https://www.instagram.com/';
+const IG_TERMS_PER_RUN = 4;
+const IG_KEEP_MAX = 80;
+const IG_PROFILE_DELAY_MS = 3000;    /* delay between fetching each profile page */
+const IG_SEARCH_DELAY_MS = 5000;     /* delay between search queries */
+const IG_SCAN_HOUR = 8;              /* run at 8 AM ET (13:30 Sri Lanka) */
+const IG_MIN_POOL = 10;              /* only run if fewer than this many 'new' in pool */
 
 /* ---- the judge (generated file; not written here) -------------------- */
 
@@ -129,12 +140,14 @@ function spGroupUrl(id){
   return SP_GROUP_ID_RE.test(String(id || '')) ? 'https://www.facebook.com/groups/' + id + '/?sorting_setting=CHRONOLOGICAL' + SP_AWAKE : '';
 }
 /* Which single groups get a direct look this time: the ones looked at
-   longest ago (never looked at first). groups = {id: {name, seenAt, lastDirect}}. */
+   longest ago (never looked at first). groups = {id: {name, seenAt, lastDirect}}.
+   When n is 0 the scan skips single groups; otherwise ALL known groups are
+   visited, ordered by least-recently-visited first. */
 function spPickGroups(groups, n){
+  if (spClampExtra(n) === 0) return [];
   const g = groups && typeof groups === 'object' ? groups : {};
   return Object.keys(g).filter(id => SP_GROUP_ID_RE.test(id))
-    .sort((a, b) => (Number(g[a].lastDirect) || 0) - (Number(g[b].lastDirect) || 0) || (a < b ? -1 : a > b ? 1 : 0))
-    .slice(0, spClampExtra(n));
+    .sort((a, b) => (Number(g[a].lastDirect) || 0) - (Number(g[b].lastDirect) || 0) || (a < b ? -1 : a > b ? 1 : 0));
 }
 /* Remember the groups met in the feed; forget ones not met for 30 days. */
 function spNoteGroups(groups, posts, nowMs){
@@ -414,9 +427,10 @@ async function spFetch(path, init, token){
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 20000);
   try {
+    const hdrs = Object.assign({apikey: SUPA_KEY, Authorization: 'Bearer ' + token, 'Content-Type': 'application/json'}, o.headers || {});
     const res = await fetch(SUPA_URL + path, {
       method: o.method || 'GET', signal: ctl.signal,
-      headers: {apikey: SUPA_KEY, Authorization: 'Bearer ' + token, 'Content-Type': 'application/json'},
+      headers: hdrs,
       body: o.body === undefined ? undefined : JSON.stringify(o.body)
     });
     const data = await res.json().catch(() => null);
@@ -748,14 +762,251 @@ async function spStatus(fresh){
     lastScan: await stGet('lastScan', null),
     nextScanAt: Number(await stGet('nextScanAt', 0)) || 0,
     scanning: !!scan && Date.now() - Number(scan.startedAt || 0) < SP_SCAN_STALE_MS,
-    brain: {ok: SP_BRAIN.ok, failed: SP_BRAIN.failed.slice(0, 5)}
+    brain: {ok: SP_BRAIN.ok, failed: SP_BRAIN.failed.slice(0, 5)},
+    igLastScan: await stGet('igLastScan', null)
   };
+}
+
+/* ---- JOB 3: Instagram prospect scan (once a day, no Apify) ------------- */
+
+/* Use Instagram's topsearch endpoint (the user is logged in, cookies are sent
+   because www.instagram.com is in host_permissions). Then fetch each profile
+   page to get full bio/follower data, judge with igfJudge, and upsert good
+   ones to ig_prospects. All read-only: no follows, likes, comments or DMs. */
+
+async function igFetch(url){
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 15000);
+  try {
+    const res = await fetch(url, {
+      signal: ctl.signal,
+      headers: {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+                'X-Requested-With': 'XMLHttpRequest', 'Accept': '*/*'}
+    });
+    return {ok: res.ok, status: res.status, data: await res.json().catch(() => null)};
+  } catch (e) {
+    return {ok: false, status: 0, data: null, error: String(e && e.message || e).slice(0, 120)};
+  } finally { clearTimeout(timer); }
+}
+
+/* Fetch a user's profile page and extract structured data from the HTML JSON.
+   Instagram embeds profile data in <script type="application/json" data-sjs>. */
+async function igFetchProfile(handle){
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 15000);
+  try {
+    const res = await fetch(IG_PROFILE_URL + encodeURIComponent(handle) + '/', {
+      signal: ctl.signal,
+      headers: {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+                'Accept': 'text/html,application/xhtml+xml'}
+    });
+    if (!res.ok) return null;
+    const html = await res.text();
+    return igParseProfileHtml(html, handle);
+  } catch (e) { return null; }
+  finally { clearTimeout(timer); }
+}
+
+/* Parse Instagram profile data out of the page HTML.
+   Looks for the user object in data-sjs JSON blobs. */
+function igParseProfileHtml(html, handle){
+  const blocks = html.match(/<script[^>]*type="application\/json"[^>]*data-sjs[^>]*>([\s\S]*?)<\/script>/gi);
+  if (!blocks) return null;
+  for (const block of blocks) {
+    const jsonMatch = block.match(/>(\{[\s\S]*?\})<\/script>/i);
+    if (!jsonMatch) continue;
+    try {
+      const data = JSON.parse(jsonMatch[1]);
+      const user = igFindUser(data, handle);
+      if (user) return user;
+    } catch (e) { /* try next block */ }
+  }
+  return null;
+}
+
+/* Recursively search a parsed JSON object for a user object matching the handle. */
+function igFindUser(obj, handle){
+  if (!obj || typeof obj !== 'object') return null;
+  /* direct match: an object with username matching our handle */
+  if (typeof obj.username === 'string' && obj.username.toLowerCase() === handle.toLowerCase() && typeof obj.full_name === 'string') {
+    return igNormalizeUser(obj);
+  }
+  for (const key of Object.keys(obj)) {
+    const found = igFindUser(obj[key], handle);
+    if (found) return found;
+  }
+  return null;
+}
+
+/* Normalize an Instagram user object to the shape igfJudge expects
+   (same field names as Apify returns). */
+function igNormalizeUser(u){
+  const followers = u.edge_followed_by ? u.edge_followed_by.count : u.follower_count;
+  const following = u.edge_follow ? u.edge_follow.count : u.following_count;
+  const posts = u.edge_owner_to_timeline_media ? u.edge_owner_to_timeline_media.count : u.media_count;
+  return {
+    username: String(u.username || '').toLowerCase(),
+    fullName: String(u.full_name || ''),
+    biography: String(u.biography || ''),
+    externalUrl: String(u.external_url || ''),
+    followersCount: typeof followers === 'number' ? followers : null,
+    followingCount: typeof following === 'number' ? following : null,
+    postsCount: typeof posts === 'number' ? posts : null,
+    private: u.is_private === true,
+    verified: u.is_verified === true,
+    isBusinessAccount: u.is_business_account === true,
+    businessCategoryName: String(u.business_category_name || u.category_name || '')
+  };
+}
+
+/* Search Instagram for one query term and return user objects. */
+async function igSearchTerm(term){
+  const url = IG_SEARCH_URL + '?query=' + encodeURIComponent(term) + '&context=user';
+  const r = await igFetch(url);
+  if (!r.ok || !r.data || !Array.isArray(r.data.users)) return [];
+  return r.data.users.map(u => u && u.user ? {
+    username: String(u.user.username || '').toLowerCase(),
+    fullName: String(u.user.full_name || ''),
+    biography: '', /* topsearch gives no bio — we fetch profiles for that */
+    followersCount: typeof u.user.follower_count === 'number' ? u.user.follower_count : null,
+    isBusinessAccount: u.user.is_business === true || u.user.is_business_account === true,
+    private: u.user.is_private === true,
+    verified: u.user.is_verified === true
+  } : null).filter(Boolean);
+}
+
+function igSleep(ms){ return new Promise(r => setTimeout(r, ms)); }
+
+/* The full Instagram scan: search, fetch profiles, judge, report to hub.
+   Runs at most once per day. All read-only. */
+async function igRunScan(){
+  if (!(await stGet('auth', null))) return {ok: false, why: 'signed-out'};
+  const now = Date.now();
+  const lastIg = await stGet('igLastScan', null);
+  /* only once per 20 hours */
+  if (lastIg && now - Number(lastIg.at || 0) < 20 * 3600 * 1000) return {ok: true, why: 'recent'};
+
+  /* check how many 'new' prospects are in the pool */
+  const poolR = await spApi('/rest/v1/ig_prospects?status=eq.new&select=id', {method: 'GET'});
+  const poolSize = poolR.ok && Array.isArray(poolR.data) ? poolR.data.length : 999;
+  if (poolSize >= IG_MIN_POOL) {
+    await stSet({igLastScan: {at: now, note: 'pool has ' + poolSize + ' prospects, skipping', found: 0, kept: 0}});
+    return {ok: true, why: 'pool-full', pool: poolSize};
+  }
+
+  /* pick which terms to search */
+  const runCount = Number(await stGet('igRunCount', 0)) || 0;
+  const terms = igfTermsFor(runCount, IG_TERMS_PER_RUN);
+
+  /* search each term and collect unique usernames */
+  const candidates = new Map();
+  for (let i = 0; i < terms.length; i++) {
+    if (i > 0) await igSleep(IG_SEARCH_DELAY_MS);
+    const users = await igSearchTerm(terms[i]);
+    for (const u of users) {
+      if (!candidates.has(u.username)) candidates.set(u.username, u);
+    }
+  }
+
+  if (candidates.size === 0) {
+    await stSet({igLastScan: {at: now, note: 'no search results', terms: terms.join(', '), found: 0, kept: 0}});
+    await stSet({igRunCount: runCount + 1});
+    return {ok: true, found: 0, kept: 0};
+  }
+
+  /* fetch full profiles for each candidate (topsearch gives no bio) */
+  const full = [];
+  let fetched = 0;
+  for (const [handle, partial] of candidates) {
+    if (fetched > 0) await igSleep(IG_PROFILE_DELAY_MS);
+    if (fetched >= 60) break;    /* cap: don't pound Instagram */
+    const profile = await igFetchProfile(handle);
+    if (profile) {
+      full.push(profile);
+    } else {
+      /* fallback: use the partial data from search, with no bio (igfJudge
+         may still score it if the full_name carries enough signal) */
+      full.push(partial);
+    }
+    fetched++;
+  }
+
+  /* check which handles are already in the hub so we don't re-insert */
+  const handles = full.map(u => u.username).filter(Boolean);
+  let existing = new Set();
+  if (handles.length) {
+    const handleChunks = [];
+    for (let i = 0; i < handles.length; i += 30) handleChunks.push(handles.slice(i, i + 30));
+    for (const chunk of handleChunks) {
+      const filter = 'handle=in.(' + chunk.map(h => '"' + h + '"').join(',') + ')';
+      const r = await spApi('/rest/v1/ig_prospects?select=handle&' + filter);
+      if (r.ok && Array.isArray(r.data)) for (const row of r.data) existing.add(String(row.handle || ''));
+    }
+  }
+
+  /* judge each profile and collect keepers */
+  const picks = igfPick(full, IG_KEEP_MAX);
+  const newPicks = picks.filter(p => !existing.has(p.handle));
+
+  /* upsert to ig_prospects */
+  let added = 0;
+  if (newPicks.length) {
+    const rows = newPicks.map(p => ({
+      handle: p.handle,
+      full_name: (p.full_name || '').slice(0, 120),
+      first_name: igFirstName(p.full_name || ''),
+      company: (p.company || '').slice(0, 160),
+      role: (p.role || '').slice(0, 120),
+      state: (p.state || '').slice(0, 60),
+      source_url: p.source_url || ('https://www.instagram.com/' + p.handle + '/'),
+      note: (p.note || '').slice(0, 500),
+      fit: p.fit || 0,
+      why: (p.why || '').slice(0, 200),
+      status: 'new'
+    }));
+    /* insert in batches of 20 to stay within PostgREST limits */
+    for (let i = 0; i < rows.length; i += 20) {
+      const batch = rows.slice(i, i + 20);
+      const r = await spApi('/rest/v1/ig_prospects', {
+        method: 'POST', body: batch,
+        headers: {'Prefer': 'resolution=ignore-duplicates,return=representation'}
+      });
+      if (r.ok && Array.isArray(r.data)) added += r.data.length;
+    }
+  }
+
+  /* tell the owner */
+  if (added > 0) {
+    await spApi('/rest/v1/rpc/notify_owner', {method: 'POST', body: {
+      p_kind: 'ig_queue', p_text: 'Found ' + added + ' new Instagram prospect' + (added === 1 ? '' : 's') + ' to message.',
+      p_link: '#instagram', p_dedupe: 'ig_scan:' + new Date().toISOString().slice(0, 10), p_count: false
+    }});
+  }
+
+  const result = {at: now, terms: terms.join(', '), found: candidates.size, profiles: fetched, kept: picks.length, added, note: 'ok'};
+  await stSet({igLastScan: result, igRunCount: runCount + 1});
+  return {ok: true, found: candidates.size, kept: picks.length, added};
+}
+
+/* Extract first name from a full name. */
+function igFirstName(fullName){
+  const parts = String(fullName || '').trim().split(/\s+/);
+  if (parts.length < 1 || !parts[0]) return '';
+  return parts[0].slice(0, 60);
+}
+
+/* Schedule the IG alarm: once a day, next run at IG_SCAN_HOUR ET. */
+async function igSchedule(){
+  const alarm = await chrome.alarms.get(ALARM_IG);
+  if (alarm) return;
+  /* fire one minute after the extension loads, then daily */
+  await chrome.alarms.create(ALARM_IG, {delayInMinutes: 2, periodInMinutes: 60});
 }
 
 /* ---- wiring ------------------------------------------------------------ */
 
-chrome.runtime.onInstalled.addListener(() => { spEnsureAlarms(false); });
-chrome.runtime.onStartup.addListener(() => { spEnsureAlarms(false); spSweep(); });
+chrome.runtime.onInstalled.addListener(() => { spEnsureAlarms(false); igSchedule(); });
+chrome.runtime.onStartup.addListener(() => { spEnsureAlarms(false); spSweep(); igSchedule(); });
 
 chrome.alarms.onAlarm.addListener(alarm => {
   if (!alarm) return;
@@ -763,6 +1014,8 @@ chrome.alarms.onAlarm.addListener(alarm => {
     spScanStart('alarm').catch(() => {}).then(() => spScheduleNext()).catch(() => {});
   } else if (alarm.name === ALARM_STEP) {
     spOnStep().catch(() => {});
+  } else if (alarm.name === ALARM_IG) {
+    igRunScan().catch(() => {});
   } else if (alarm.name === ALARM_TICK) {
     spAlertsTick().catch(() => {});
     spSweep().catch(() => {});
