@@ -61,15 +61,33 @@ const ALARM_SCAN = 'spot-scan', ALARM_STEP = 'spot-step', ALARM_TICK = 'spot-ale
 const ALARM_IG = 'spot-ig';
 
 /* ---- Instagram scan constants ----------------------------------------- */
-/* IG_SEARCH_URL and IG_PROFILE_URL removed: search now uses a content script
-   (ig-scan.js) in a background tab, not the dead topsearch API. */
-const IG_TERMS_PER_RUN = 2;          /* fewer terms per run since we run often */
+/* Search uses a content script (ig-scan.js) in a background tab: it types
+   into Instagram's search box and reads the dropdown results. Short 2-word
+   terms return 5+ results each; long phrases return 0–1. */
+const IG_TERMS_PER_RUN = 8;          /* 8 short terms × ~5 results = ~40 candidates */
 const IG_KEEP_MAX = 40;
 const IG_PROFILE_DELAY_MS = 3000;    /* delay between fetching each profile page */
-const IG_SEARCH_DELAY_MS = 5000;     /* delay between search queries */
 const IG_MIN_POOL = 100;             /* keep searching until 100 new prospects in pool */
 const IG_SCAN_COOLDOWN_MS = 25 * 60 * 1000;  /* at most once per 25 min */
-const IG_MAX_PROFILES = 20;          /* fetch at most 20 profiles per scan (lighter) */
+const IG_MAX_PROFILES = 30;          /* fetch at most 30 profiles per scan */
+
+/* Short, broad search terms that return multiple results in Instagram's
+   dropdown. Rotated 8 at a time, 50 total = ~6 scans before repeating. */
+const IG_SEARCH_TERMS = [
+  'staffing agency', 'recruiting firm', 'staffing company', 'recruitment agency',
+  'healthcare staffing', 'nurse staffing', 'staffing founder', 'staffing ceo',
+  'temp agency', 'talent agency', 'staffing solutions', 'recruiting agency',
+  'staffing owner', 'recruitment firm', 'staffing business', 'workforce solutions',
+  'medical staffing', 'travel nursing', 'staffing entrepreneur', 'staffing llc',
+  'hiring agency', 'employment agency', 'staffing texas', 'staffing florida',
+  'staffing california', 'staffing georgia', 'staffing new york', 'staffing atlanta',
+  'staffing houston', 'staffing dallas', 'staffing miami', 'staffing chicago',
+  'staffing north carolina', 'staffing ohio', 'staffing arizona', 'staffing new jersey',
+  'staffing virginia', 'staffing tennessee', 'recruiting entrepreneur', 'recruiting ceo',
+  'staffing startup', 'direct hire', 'contract staffing', 'it staffing',
+  'light industrial staffing', 'executive recruiting', 'staffing franchise',
+  'staffing consultant', 'recruiting business', 'staffing partner'
+];
 
 /* ---- the judge (generated file; not written here) -------------------- */
 
@@ -902,9 +920,11 @@ async function igRunScan(){
     return {ok: true, why: 'pool-full', pool: poolSize};
   }
 
-  /* pick which terms to search */
+  /* pick which terms to search — rotate through IG_SEARCH_TERMS */
   const runCount = Number(await stGet('igRunCount', 0)) || 0;
-  const terms = igfTermsFor(runCount, IG_TERMS_PER_RUN);
+  const start = (runCount * IG_TERMS_PER_RUN) % IG_SEARCH_TERMS.length;
+  const terms = [];
+  for (let i = 0; i < IG_TERMS_PER_RUN; i++) terms.push(IG_SEARCH_TERMS[(start + i) % IG_SEARCH_TERMS.length]);
 
   /* search via a background tab + content script */
   const searchResult = await igSearchViaTab(terms);
