@@ -96,3 +96,12 @@ body.dark .fb-warn{border-left-color:var(--amber,#E0A93B)}
   .fb-narrow select{max-width:100%;width:100%}
   .fb-reply{font-size:16px}
 }
+
+/* the Groups tab: which groups were read, and when */
+.fb-nums{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:0 0 12px}
+.fb-num{margin:0;padding:12px 14px;border:1px solid var(--border);background:var(--surface)}
+.fb-num dt{font-size:var(--fs-min,12px);color:var(--muted);margin:0 0 4px}
+.fb-num dd{margin:0;font-size:22px;font-weight:700;line-height:1.2}
+.fb-of{font-size:13px;font-weight:500;color:var(--muted)}
+@media(max-width:480px){.fb-nums{grid-template-columns:1fr}}
+.fb-gap{margin:0 0 12px}

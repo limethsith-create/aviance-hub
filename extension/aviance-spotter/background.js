@@ -42,14 +42,14 @@ const SP_AWAKE = '#avsawake';
 const FB_FEED_URL = 'https://www.facebook.com/groups/feed/' + SP_AWAKE;
 const SP_MIN_INTERVAL = 20, SP_DEFAULT_INTERVAL = 30, SP_MAX_INTERVAL = 1440;   /* minutes */
 const SP_JITTER_MS = 4 * 60 * 1000;
-const SP_DEFAULT_EXTRA = 8, SP_MAX_EXTRA = 12;
+const SP_DEFAULT_EXTRA = 200, SP_MAX_EXTRA = 200;
 /* Every 6 hours, read the owner's list of groups. The feed only shows the groups that
    posted lately, so without this a quiet group is never known about and never visited. */
 const SP_JOINS_URL = 'https://www.facebook.com/groups/joins/' + SP_AWAKE;
 const SP_JOINS_EVERY_MS = 6 * 3600 * 1000;
-const SP_PAGE_TIMEOUT_MS = 75 * 1000;
-const SP_GAP_MIN_MS = 20 * 1000, SP_GAP_MAX_MS = 40 * 1000;
-const SP_SCAN_STALE_MS = 10 * 60 * 1000;      /* a scan older than this is dead */
+const SP_PAGE_TIMEOUT_MS = 95 * 1000;       /* a page reads for up to about a minute now */
+const SP_GAP_MIN_MS = 12 * 1000, SP_GAP_MAX_MS = 25 * 1000;
+const SP_SCAN_STALE_MS = 25 * 60 * 1000;      /* a scan older than this is dead (nine deep pages take about ten minutes) */
 const SP_SEEN_CAP = 3000;
 const SP_REPORT_CAP = 50;
 const SP_ALERT_FRESH_MS = 10 * 60 * 1000;
@@ -58,6 +58,84 @@ const SP_LINK_RE = /^#[A-Za-z0-9_/.:-]{1,160}$/;
 const SP_GROUP_ID_RE = /^[A-Za-z0-9._-]{1,80}$/;
 const SP_KINDS = {fb_lead: 'Facebook lead', ig_queue: 'Instagram list ready', sender_reply: 'Email reply'};
 const ALARM_SCAN = 'spot-scan', ALARM_STEP = 'spot-step', ALARM_TICK = 'spot-alerts';
+const ALARM_IG = 'spot-ig';
+
+/* ---- Instagram scan constants ----------------------------------------- */
+/* Search uses Google (site:instagram.com) in a background tab, then fetches
+   each profile page from instagram.com for bio data. Google returns ~6-10
+   usernames per search vs Instagram's dropdown which gives 1-5. */
+const IG_KEEP_MAX = 40;
+const IG_PROFILE_DELAY_MS = 3000;    /* delay between fetching each profile page */
+const IG_MIN_POOL = 100;             /* keep searching until 100 new prospects in pool */
+const IG_SCAN_COOLDOWN_MS = 25 * 60 * 1000;  /* at most once per 25 min */
+const IG_MAX_PROFILES = 30;          /* fetch at most 30 profiles per scan */
+
+/* Google search queries. site:instagram.com restricts to IG profiles/posts.
+   Each returns ~6-10 usernames. 2 queries per scan.
+
+   Target avatars (from aviance.online — Aviance books B2B sales meetings
+   via cold email for companies with $10K+ deals):
+   1. Staffing/recruiting agency owners (core niche)
+   2. SaaS/tech founders who sell B2B
+   3. Marketing/creative/dev agency owners
+   4. Consulting firm owners
+   5. Insurance/financial services agency owners
+   6. IT/managed services/MSP owners
+   7. Commercial services (cleaning, construction, logistics)
+   8. People actively looking for lead gen / outbound help */
+const IG_GOOGLE_QUERIES = [
+  /* ---- staffing / recruiting (core niche) ---- */
+  'site:instagram.com "staffing agency" "owner"',
+  'site:instagram.com "staffing agency" "founder"',
+  'site:instagram.com "recruiting agency" "owner"',
+  'site:instagram.com "healthcare staffing" "owner"',
+  'site:instagram.com "nurse staffing" "agency"',
+  'site:instagram.com "recruiting firm" "founder"',
+  'site:instagram.com "staffing" "founder" "texas"',
+  'site:instagram.com "staffing" "owner" "florida"',
+  'site:instagram.com "temp agency" "owner"',
+  'site:instagram.com "executive recruiting" "founder"',
+  'site:instagram.com "it staffing" "owner"',
+  'site:instagram.com "staffing" "owner" "california"',
+  /* ---- SaaS / tech founders ---- */
+  'site:instagram.com "saas founder" "b2b"',
+  'site:instagram.com "saas" "founder" "outbound"',
+  'site:instagram.com "b2b saas" "ceo"',
+  'site:instagram.com "startup founder" "b2b sales"',
+  /* ---- marketing / creative agencies ---- */
+  'site:instagram.com "marketing agency" "owner" "b2b"',
+  'site:instagram.com "digital agency" "founder"',
+  'site:instagram.com "marketing agency" "founder" "clients"',
+  'site:instagram.com "web design agency" "owner"',
+  'site:instagram.com "branding agency" "founder"',
+  'site:instagram.com "seo agency" "owner"',
+  /* ---- consulting / professional services ---- */
+  'site:instagram.com "consulting firm" "founder"',
+  'site:instagram.com "business consultant" "b2b"',
+  'site:instagram.com "management consulting" "founder"',
+  /* ---- insurance / financial ---- */
+  'site:instagram.com "insurance agency" "owner"',
+  'site:instagram.com "insurance" "agency owner" "leads"',
+  'site:instagram.com "financial advisor" "b2b"',
+  /* ---- IT / managed services ---- */
+  'site:instagram.com "managed services" "owner"',
+  'site:instagram.com "msp" "owner" "it"',
+  'site:instagram.com "it services" "founder"',
+  'site:instagram.com "cybersecurity" "founder" "b2b"',
+  /* ---- real estate / construction / trades ---- */
+  'site:instagram.com "commercial real estate" "broker"',
+  'site:instagram.com "construction company" "owner" "b2b"',
+  'site:instagram.com "commercial cleaning" "owner"',
+  /* ---- logistics / supply chain ---- */
+  'site:instagram.com "logistics company" "owner"',
+  'site:instagram.com "freight broker" "owner"',
+  'site:instagram.com "trucking company" "owner"',
+  /* ---- people looking for lead gen help ---- */
+  'site:instagram.com "need more clients" "b2b"',
+  'site:instagram.com "cold email" "agency owner"',
+  'site:instagram.com "lead generation" "founder" "need"'
+];
+const IG_QUERIES_PER_RUN = 2;         /* 2 Google searches per scan */
 
 /* ---- the judge (generated file; not written here) -------------------- */
 
@@ -99,7 +177,7 @@ function spNextScanAt(nowMs, intervalMinutes, rnd){
   const r = rnd == null ? Math.random() : Math.min(0.999999, Math.max(0, Number(rnd) || 0));
   return nowMs + spClampInterval(intervalMinutes) * 60000 + Math.floor(r * SP_JITTER_MS);
 }
-/* The wait between two Facebook pages: 20–40 s. */
+/* The wait between two Facebook pages: 12–25 s. */
 function spGapMs(rnd){
   const r = rnd == null ? Math.random() : Math.min(0.999999, Math.max(0, Number(rnd) || 0));
   return SP_GAP_MIN_MS + Math.floor(r * (SP_GAP_MAX_MS - SP_GAP_MIN_MS));
@@ -129,12 +207,14 @@ function spGroupUrl(id){
   return SP_GROUP_ID_RE.test(String(id || '')) ? 'https://www.facebook.com/groups/' + id + '/?sorting_setting=CHRONOLOGICAL' + SP_AWAKE : '';
 }
 /* Which single groups get a direct look this time: the ones looked at
-   longest ago (never looked at first). groups = {id: {name, seenAt, lastDirect}}. */
+   longest ago (never looked at first). groups = {id: {name, seenAt, lastDirect}}.
+   When n is 0 the scan skips single groups; otherwise ALL known groups are
+   visited, ordered by least-recently-visited first. */
 function spPickGroups(groups, n){
+  if (spClampExtra(n) === 0) return [];
   const g = groups && typeof groups === 'object' ? groups : {};
   return Object.keys(g).filter(id => SP_GROUP_ID_RE.test(id))
-    .sort((a, b) => (Number(g[a].lastDirect) || 0) - (Number(g[b].lastDirect) || 0) || (a < b ? -1 : a > b ? 1 : 0))
-    .slice(0, spClampExtra(n));
+    .sort((a, b) => (Number(g[a].lastDirect) || 0) - (Number(g[b].lastDirect) || 0) || (a < b ? -1 : a > b ? 1 : 0));
 }
 /* Remember the groups met in the feed; forget ones not met for 30 days. */
 function spNoteGroups(groups, posts, nowMs){
@@ -414,9 +494,10 @@ async function spFetch(path, init, token){
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 20000);
   try {
+    const hdrs = Object.assign({apikey: SUPA_KEY, Authorization: 'Bearer ' + token, 'Content-Type': 'application/json'}, o.headers || {});
     const res = await fetch(SUPA_URL + path, {
       method: o.method || 'GET', signal: ctl.signal,
-      headers: {apikey: SUPA_KEY, Authorization: 'Bearer ' + token, 'Content-Type': 'application/json'},
+      headers: hdrs,
       body: o.body === undefined ? undefined : JSON.stringify(o.body)
     });
     const data = await res.json().catch(() => null);
@@ -560,6 +641,8 @@ async function spPageDone(scan, res){
   if ((scan.queue[scan.idx] || {}).mode === 'joins') {
     groups = spNoteList(groups, r.groups, Date.now());
     if (!stop) await stSet({joinsAt: Date.now()});
+    scan.known = (Array.isArray(r.groups) ? r.groups : []).filter(x => x && SP_GROUP_ID_RE.test(String(x.id || '')))
+      .slice(0, 300).map(x => ({id: String(x.id), name: String(x.name || '').slice(0, 120)}));
     scan.pages[scan.pages.length - 1].groups = Object.keys(groups).length;
   }
   if ((scan.queue[scan.idx] || {}).mode === 'feed' && !stop) {   /* the feed is read: now pick the single groups for a direct look */
@@ -579,6 +662,29 @@ async function spPageDone(scan, res){
   await spFinish(scan);
 }
 
+/* What this scan read, group by group, for the hub's "which groups were read"
+   list. posts = every post read (already de-duplicated); queue/pages = the
+   pages opened. A group opened directly counts as read even when it gave no
+   post with words in it. Pure. */
+function spCoverage(posts, queue, pages){
+  const by = {};
+  const touch = (id, name) => {
+    if (!SP_GROUP_ID_RE.test(String(id || ''))) return null;
+    if (!by[id]) by[id] = {id: String(id), name: '', posts: 0, direct: false};
+    if (name && !by[id].name) by[id].name = String(name).slice(0, 120);
+    return by[id];
+  };
+  for (const p of posts || []) { const g = touch(p && p.group_id, p && p.group_name); if (g) g.posts++; }
+  (queue || []).forEach((q, i) => {
+    const page = (pages || [])[i];
+    if (!q || !q.group_id || !page || page.timed_out || page.signed_out) return;
+    if (!(page.count > 0 || page.feed_found)) return;     /* it never loaded: not read */
+    const g = touch(q.group_id, '');
+    if (g) g.direct = true;
+  });
+  return Object.keys(by).map(k => by[k]).sort((a, b) => b.posts - a.posts).slice(0, 80);
+}
+
 /* Judge what was read and tell the hub — on every scan, even an empty one. */
 async function spFinish(scan, extraNote){
   await chrome.alarms.clear(ALARM_STEP);
@@ -587,10 +693,13 @@ async function spFinish(scan, extraNote){
   const settings = await stGet('settings', null);
   let note = spScanNote(scan.pages);
   if (extraNote) note = (note === 'ok' ? extraNote : note + '; ' + extraNote).slice(0, 200);
-  let looked = 0, rows = [];
+  let looked = 0, rows = [], cover = [];
   try {
     const u = spUniquePosts(scan.posts);
     looked = u.posts.length;
+    cover = spCoverage(u.posts, scan.queue, scan.pages);
+    const names = await stGet('groups', {});
+    for (const g of cover) if (!g.name && names[g.id] && names[g.id].name) g.name = String(names[g.id].name).slice(0, 120);
     rows = spReportRows(fbsPick(u.posts, seenKeys), u.urlByKey, settings && settings.replies, seenKeys);
   } catch (e) {
     rows = [];
@@ -598,8 +707,8 @@ async function spFinish(scan, extraNote){
   }
   const matched = rows.length;
   const sent = rows.slice(0, SP_REPORT_CAP);
-  const r = await spApi('/rest/v1/rpc/fb_report', {method: 'POST', body: {p_posts: sent, p_scan: {seen: looked, matched, note}}});
-  const last = {at: Date.now(), note, seen: looked, matched, added: 0, known: 0, reported: r.ok, pages: scan.pages.length};
+  const r = await spApi('/rest/v1/rpc/fb_report', {method: 'POST', body: {p_posts: sent, p_scan: {seen: looked, matched, note, groups: cover, known: Array.isArray(scan.known) ? scan.known.slice(0, 300) : undefined}}});
+  const last = {at: Date.now(), note, seen: looked, matched, added: 0, known: 0, reported: r.ok, pages: scan.pages.length, groups: cover.length};
   if (r.ok) {
     last.added = Number(r.data && r.data.added) || 0;
     last.known = Number(r.data && r.data.known) || 0;
@@ -720,14 +829,256 @@ async function spStatus(fresh){
     lastScan: await stGet('lastScan', null),
     nextScanAt: Number(await stGet('nextScanAt', 0)) || 0,
     scanning: !!scan && Date.now() - Number(scan.startedAt || 0) < SP_SCAN_STALE_MS,
-    brain: {ok: SP_BRAIN.ok, failed: SP_BRAIN.failed.slice(0, 5)}
+    brain: {ok: SP_BRAIN.ok, failed: SP_BRAIN.failed.slice(0, 5)},
+    igLastScan: await stGet('igLastScan', null)
   };
+}
+
+/* ---- JOB 3: Instagram prospect scan (every 30 min, no Apify) ----------- */
+
+/* Searches Google for Instagram profiles (site:instagram.com) in a background
+   tab, reads the usernames via ig-google.js content script, then fetches each
+   profile page from instagram.com for full bio data, judges with igfJudge,
+   and upserts good ones to ig_prospects.
+   All read-only: no follows, likes, comments or DMs. */
+
+function igSleep(ms){ return new Promise(r => setTimeout(r, ms)); }
+
+const IG_PAGE_TIMEOUT_MS = 30000;
+
+/* Fetch a user's profile page and extract structured data from the HTML JSON.
+   Instagram embeds profile data in <script type="application/json" data-sjs>. */
+async function igFetchProfile(handle){
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 15000);
+  try {
+    const res = await fetch('https://www.instagram.com/' + encodeURIComponent(handle) + '/', {
+      signal: ctl.signal,
+      headers: {'Accept': 'text/html,application/xhtml+xml'}
+    });
+    if (!res.ok) return null;
+    const html = await res.text();
+    return igParseProfileHtml(html, handle);
+  } catch (e) { return null; }
+  finally { clearTimeout(timer); }
+}
+
+/* Parse Instagram profile data out of the page HTML. */
+function igParseProfileHtml(html, handle){
+  const blocks = html.match(/<script[^>]*type="application\/json"[^>]*data-sjs[^>]*>([\s\S]*?)<\/script>/gi);
+  if (!blocks) return null;
+  for (const block of blocks) {
+    const jsonMatch = block.match(/>(\{[\s\S]*?\})<\/script>/i);
+    if (!jsonMatch) continue;
+    try {
+      const data = JSON.parse(jsonMatch[1]);
+      const user = igFindUser(data, handle);
+      if (user) return user;
+    } catch (e) { /* try next block */ }
+  }
+  return null;
+}
+
+/* Recursively search a parsed JSON object for a user object matching the handle. */
+function igFindUser(obj, handle, depth){
+  if (!obj || typeof obj !== 'object' || (depth || 0) > 12) return null;
+  if (typeof obj.username === 'string' && obj.username.toLowerCase() === handle.toLowerCase() && typeof obj.full_name === 'string') {
+    return igNormalizeUser(obj);
+  }
+  for (const key of Object.keys(obj)) {
+    const found = igFindUser(obj[key], handle, (depth || 0) + 1);
+    if (found) return found;
+  }
+  return null;
+}
+
+/* Normalize an Instagram user object to the shape igfJudge expects. */
+function igNormalizeUser(u){
+  const followers = u.edge_followed_by ? u.edge_followed_by.count : u.follower_count;
+  const following = u.edge_follow ? u.edge_follow.count : u.following_count;
+  const posts = u.edge_owner_to_timeline_media ? u.edge_owner_to_timeline_media.count : u.media_count;
+  return {
+    username: String(u.username || '').toLowerCase(),
+    fullName: String(u.full_name || ''),
+    biography: String(u.biography || ''),
+    externalUrl: String(u.external_url || ''),
+    followersCount: typeof followers === 'number' ? followers : null,
+    followingCount: typeof following === 'number' ? following : null,
+    postsCount: typeof posts === 'number' ? posts : null,
+    private: u.is_private === true,
+    verified: u.is_verified === true,
+    isBusinessAccount: u.is_business_account === true,
+    businessCategoryName: String(u.business_category_name || u.category_name || '')
+  };
+}
+
+/* Open one Google search in a background tab, send the message to ig-google.js,
+   get usernames back, close the tab. */
+async function igGoogleSearch(query){
+  let tabId = null;
+  try {
+    const url = 'https://www.google.com/search?q=' + encodeURIComponent(query) + '&num=20';
+    const tab = await chrome.tabs.create({url, active: false});
+    tabId = tab.id;
+    await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('page load timeout')), 20000);
+      const listener = (id, info) => {
+        if (id === tabId && info.status === 'complete') {
+          chrome.tabs.onUpdated.removeListener(listener);
+          clearTimeout(timeout);
+          resolve();
+        }
+      };
+      chrome.tabs.onUpdated.addListener(listener);
+    });
+    await igSleep(2000);
+    const result = await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('content script timeout')), IG_PAGE_TIMEOUT_MS);
+      chrome.tabs.sendMessage(tabId, {type: 'ig-google-read'}, response => {
+        clearTimeout(timeout);
+        if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
+        else resolve(response || {ok: false, usernames: []});
+      });
+    });
+    return result;
+  } catch (e) {
+    return {ok: false, usernames: [], error: String(e && e.message || e).slice(0, 120)};
+  } finally {
+    if (tabId != null) try { await chrome.tabs.remove(tabId); } catch (_) {}
+  }
+}
+
+/* The full Instagram scan: Google search for IG profiles, fetch each profile
+   page, judge, report to hub. All read-only. */
+async function igRunScan(){
+  if (!(await stGet('auth', null))) return {ok: false, why: 'signed-out'};
+  const now = Date.now();
+  const lastIg = await stGet('igLastScan', null);
+  if (lastIg && now - Number(lastIg.at || 0) < IG_SCAN_COOLDOWN_MS) return {ok: true, why: 'recent'};
+
+  const poolR = await spApi('/rest/v1/ig_prospects?status=eq.new&select=id', {method: 'GET'});
+  const poolSize = poolR.ok && Array.isArray(poolR.data) ? poolR.data.length : 999;
+  if (poolSize >= IG_MIN_POOL) {
+    await stSet({igLastScan: {at: now, note: 'pool has ' + poolSize + ' prospects, skipping', found: 0, kept: 0}});
+    return {ok: true, why: 'pool-full', pool: poolSize};
+  }
+
+  /* pick which Google queries to run this scan */
+  const runCount = Number(await stGet('igRunCount', 0)) || 0;
+  const start = (runCount * IG_QUERIES_PER_RUN) % IG_GOOGLE_QUERIES.length;
+  const queries = [];
+  for (let i = 0; i < IG_QUERIES_PER_RUN; i++) queries.push(IG_GOOGLE_QUERIES[(start + i) % IG_GOOGLE_QUERIES.length]);
+
+  /* run each Google search and collect usernames */
+  const candidates = new Map();
+  for (let i = 0; i < queries.length; i++) {
+    if (i > 0) await igSleep(5000 + Math.floor(Math.random() * 3000));
+    const result = await igGoogleSearch(queries[i]);
+    if (result.ok && Array.isArray(result.usernames)) {
+      for (const username of result.usernames) {
+        if (username && !candidates.has(username)) {
+          candidates.set(username, {username});
+        }
+      }
+    }
+  }
+
+  if (candidates.size === 0) {
+    await stSet({igLastScan: {at: now, note: 'no results from Google', queries: queries.join(' | '), found: 0, kept: 0}});
+    await stSet({igRunCount: runCount + 1});
+    return {ok: true, found: 0, kept: 0};
+  }
+
+  /* fetch full profiles for each candidate */
+  const full = [];
+  let fetched = 0;
+  for (const [handle, partial] of candidates) {
+    if (fetched > 0) await igSleep(IG_PROFILE_DELAY_MS);
+    if (fetched >= IG_MAX_PROFILES) break;
+    const profile = await igFetchProfile(handle);
+    if (profile) {
+      full.push(profile);
+    } else {
+      full.push(partial);
+    }
+    fetched++;
+  }
+
+  /* check which handles are already in the hub */
+  const handles = full.map(u => u.username).filter(Boolean);
+  let existing = new Set();
+  if (handles.length) {
+    const handleChunks = [];
+    for (let i = 0; i < handles.length; i += 30) handleChunks.push(handles.slice(i, i + 30));
+    for (const chunk of handleChunks) {
+      const filter = 'handle=in.(' + chunk.map(h => '"' + h + '"').join(',') + ')';
+      const r = await spApi('/rest/v1/ig_prospects?select=handle&' + filter);
+      if (r.ok && Array.isArray(r.data)) for (const row of r.data) existing.add(String(row.handle || ''));
+    }
+  }
+
+  /* judge each profile and collect keepers */
+  const picks = igfPick(full, IG_KEEP_MAX);
+  const newPicks = picks.filter(p => !existing.has(p.handle));
+
+  /* upsert to ig_prospects */
+  let added = 0;
+  if (newPicks.length) {
+    const rows = newPicks.map(p => ({
+      handle: p.handle,
+      full_name: (p.full_name || '').slice(0, 120),
+      first_name: igFirstName(p.full_name || ''),
+      company: (p.company || '').slice(0, 160),
+      role: (p.role || '').slice(0, 120),
+      state: (p.state || '').slice(0, 60),
+      source_url: p.source_url || ('https://www.instagram.com/' + p.handle + '/'),
+      note: (p.note || '').slice(0, 500),
+      fit: p.fit || 0,
+      why: (p.why || '').slice(0, 200),
+      status: 'new'
+    }));
+    for (let i = 0; i < rows.length; i += 20) {
+      const batch = rows.slice(i, i + 20);
+      const r = await spApi('/rest/v1/ig_prospects', {
+        method: 'POST', body: batch,
+        headers: {'Prefer': 'resolution=ignore-duplicates,return=representation'}
+      });
+      if (r.ok && Array.isArray(r.data)) added += r.data.length;
+    }
+  }
+
+  /* tell the owner */
+  if (added > 0) {
+    await spApi('/rest/v1/rpc/notify_owner', {method: 'POST', body: {
+      p_kind: 'ig_queue', p_text: 'Found ' + added + ' new Instagram prospect' + (added === 1 ? '' : 's') + ' to message.',
+      p_link: '#instagram', p_dedupe: 'ig_scan:' + new Date().toISOString().slice(0, 10), p_count: false
+    }});
+  }
+
+  const result = {at: now, queries: queries.join(' | '), found: candidates.size, profiles: fetched, kept: picks.length, added, note: 'ok'};
+  await stSet({igLastScan: result, igRunCount: runCount + 1});
+  return {ok: true, found: candidates.size, kept: picks.length, added};
+}
+
+/* Extract first name from a full name. */
+function igFirstName(fullName){
+  const parts = String(fullName || '').trim().split(/\s+/);
+  if (parts.length < 1 || !parts[0]) return '';
+  return parts[0].slice(0, 60);
+}
+
+/* Schedule the IG alarm: every 30 minutes, same cadence as Facebook. */
+async function igSchedule(){
+  const alarm = await chrome.alarms.get(ALARM_IG);
+  if (alarm) return;
+  /* fire two minutes after the extension loads, then every 30 min */
+  await chrome.alarms.create(ALARM_IG, {delayInMinutes: 2, periodInMinutes: 30});
 }
 
 /* ---- wiring ------------------------------------------------------------ */
 
-chrome.runtime.onInstalled.addListener(() => { spEnsureAlarms(false); });
-chrome.runtime.onStartup.addListener(() => { spEnsureAlarms(false); spSweep(); });
+chrome.runtime.onInstalled.addListener(() => { spEnsureAlarms(false); igSchedule(); });
+chrome.runtime.onStartup.addListener(() => { spEnsureAlarms(false); spSweep(); igSchedule(); });
 
 chrome.alarms.onAlarm.addListener(alarm => {
   if (!alarm) return;
@@ -735,6 +1086,8 @@ chrome.alarms.onAlarm.addListener(alarm => {
     spScanStart('alarm').catch(() => {}).then(() => spScheduleNext()).catch(() => {});
   } else if (alarm.name === ALARM_STEP) {
     spOnStep().catch(() => {});
+  } else if (alarm.name === ALARM_IG) {
+    igRunScan().catch(() => {});
   } else if (alarm.name === ALARM_TICK) {
     spAlertsTick().catch(() => {});
     spSweep().catch(() => {});

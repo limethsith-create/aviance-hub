@@ -2,8 +2,8 @@
   "manifest_version": 3,
   "name": "Aviance Spotter",
   "short_name": "Spotter",
-  "version": "1.1.0",
-  "description": "Reads your own Facebook group feeds for posts asking for clients and shows Aviance hub alerts on this laptop. It only scrolls and reads.",
+  "version": "1.3.0",
+  "description": "Reads your Facebook group feeds and finds Instagram prospects. Shows Aviance hub alerts on this laptop. It only reads, never posts or messages.",
   "minimum_chrome_version": "120",
   "permissions": [
     "alarms",
@@ -12,6 +12,8 @@
   ],
   "host_permissions": [
     "https://www.facebook.com/*",
+    "https://www.instagram.com/*",
+    "https://www.google.com/*",
     "https://zjbxnkpktbghhudjbxhk.supabase.co/*",
     "https://aviance.store/*"
   ],
@@ -39,6 +41,26 @@
       ],
       "run_at": "document_idle",
       "all_frames": false
+    },
+    {
+      "matches": [
+        "https://www.instagram.com/*"
+      ],
+      "js": [
+        "ig-scan.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": false
+    },
+    {
+      "matches": [
+        "https://www.google.com/*"
+      ],
+      "js": [
+        "ig-google.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": false
     }
   ],
   "action": {
@@ -56,6 +78,6 @@
     "128": "icons/icon128.png"
   },
   "content_security_policy": {
-    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src https://zjbxnkpktbghhudjbxhk.supabase.co; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src https://zjbxnkpktbghhudjbxhk.supabase.co https://www.instagram.com; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
   }
 }

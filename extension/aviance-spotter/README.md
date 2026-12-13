@@ -59,3 +59,19 @@ ever stops working the hub's last-scan line says "feed did not load".
 
 That is what lets scans run in a background tab without a window ever coming in
 front of what you are doing.
+
+## How much it reads
+
+Each scan reads the combined groups feed (about 30 posts), then opens the 8
+groups read longest ago and reads at least 15 posts down each one. With about
+40 groups and a scan every half hour, every group is opened several times a
+day. The hub's Outreach, Facebook, Groups tab lists every group with when it
+was last read and how many posts that reading gave, so nothing has to be taken
+on trust.
+
+A hidden tab cannot load the next batch of a feed by itself: Chrome stops the
+two signals the feed waits for (animation frames, and the observer that says
+the bottom of the list has come into view). `awake.js` stands in for both, on
+the add-on's own page only. Measured in a tab that really was hidden: without
+it the feed stopped at 8 posts for 20 seconds of scrolling; with it the list
+went on growing (98 cards to 143 in the same time).

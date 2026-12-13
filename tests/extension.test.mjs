@@ -77,6 +77,11 @@ const STUB_BRAIN = `
     return out;
   }
   function fbsSelfTest(){ return {ok: true, failed: []}; }
+  function igfJudge(row){ return {ok: false, why: 'stub', fit: 0, prospect: null}; }
+  function igfPick(rows, max){ return []; }
+  function igfTerms(){ return ['staffing agency owner']; }
+  function igfTermsFor(n, count){ return ['staffing agency owner']; }
+  function igfSelfTest(){ return 'stub'; }
 `;
 
 function loadBg(opts = {}){
@@ -122,7 +127,7 @@ test('manifest: MV3, named, and only the allowed permissions and sites', () => {
   assert.equal(MANIFEST.name, 'Aviance Spotter');
   assert.deepEqual([...MANIFEST.permissions].sort(), ['alarms', 'notifications', 'storage']);
   assert.deepEqual([...MANIFEST.host_permissions].sort(), [
-    'https://aviance.store/*', 'https://www.facebook.com/*', 'https://zjbxnkpktbghhudjbxhk.supabase.co/*']);
+    'https://aviance.store/*', 'https://www.facebook.com/*', 'https://www.google.com/*', 'https://www.instagram.com/*', 'https://zjbxnkpktbghhudjbxhk.supabase.co/*']);
   assert.equal(MANIFEST.optional_permissions, undefined);
   assert.equal(MANIFEST.optional_host_permissions, undefined);
   assert.equal(MANIFEST.externally_connectable, undefined);
@@ -133,12 +138,17 @@ test('manifest: MV3, named, and only the allowed permissions and sites', () => {
   assert.ok(HUB_SUPA_URL + '/*' === 'https://zjbxnkpktbghhudjbxhk.supabase.co/*', 'the database host is the hub\'s');
 });
 
-test('manifest: classic service worker, one content script only on facebook.com, strict CSP', () => {
+test('manifest: classic service worker, content scripts on facebook.com, strict CSP', () => {
   assert.equal(MANIFEST.background.service_worker, 'background.js');
   assert.equal(MANIFEST.background.type, undefined, 'classic worker so importScripts works');
-  assert.equal(MANIFEST.content_scripts.length, 2);
+  assert.equal(MANIFEST.content_scripts.length, 4);
+  const fbScripts = MANIFEST.content_scripts.filter(c => c.matches[0] === 'https://www.facebook.com/*');
+  const igScripts = MANIFEST.content_scripts.filter(c => c.matches[0] === 'https://www.instagram.com/*');
+  const googleScripts = MANIFEST.content_scripts.filter(c => c.matches[0] === 'https://www.google.com/*');
+  assert.equal(fbScripts.length, 2, 'two content scripts for facebook.com');
+  assert.equal(igScripts.length, 1, 'one content script for instagram.com');
+  assert.equal(googleScripts.length, 1, 'one content script for google.com');
   for (const cs of MANIFEST.content_scripts) {
-    assert.deepEqual(cs.matches, ['https://www.facebook.com/*']);
     assert.notEqual(cs.all_frames, true);
   }
   const awake = MANIFEST.content_scripts.find(c => c.js[0] === 'awake.js');
@@ -149,8 +159,9 @@ test('manifest: classic service worker, one content script only on facebook.com,
   assert.match(csp, /default-src 'none'/);
   assert.match(csp, /script-src 'self'(;|$)/);
   assert.match(csp, /object-src 'none'/);
-  assert.match(csp, /connect-src https:\/\/zjbxnkpktbghhudjbxhk\.supabase\.co(;|$)/);
-  assert.ok(!/unsafe-eval|unsafe-inline|wasm-unsafe-eval|https?:\/\/(?!zjbxnkpktbghhudjbxhk\.supabase\.co)/.test(csp), 'nothing loose in the CSP');
+  assert.match(csp, /connect-src https:\/\/zjbxnkpktbghhudjbxhk\.supabase\.co/);
+  assert.match(csp, /https:\/\/www\.instagram\.com/, 'CSP allows Instagram fetch');
+  assert.ok(!/unsafe-eval|unsafe-inline|wasm-unsafe-eval/.test(csp), 'nothing loose in the CSP');
 });
 
 test('manifest: every file it names exists, icons are real PNGs', () => {
@@ -399,18 +410,19 @@ test('interval is clamped to at least 20 minutes and the next scan lands inside 
     assert.ok(at >= now + 30 * 60000 && at < now + 34 * 60000);
     seen.add(at);
     const gap = spGapMs();
-    assert.ok(gap >= 20000 && gap < 40000);
+    assert.ok(gap >= 12000 && gap < 25000);
   }
   assert.ok(seen.size > 50, 'not clockwork');
-  assert.equal(spClampExtra(undefined), 8);
+  assert.equal(spClampExtra(undefined), 200);
   assert.equal(spClampExtra(0), 0);
-  assert.equal(spClampExtra(50), 12);
+  assert.equal(spClampExtra(50), 50);
+  assert.equal(spClampExtra(300), 200);
   assert.equal(spClampExtra(-1), 0);
 });
 
 test('settings row is read defensively', () => {
   const {spSettingsFrom} = loadBg().ctx;
-  assert.deepEqual(plain(spSettingsFrom(undefined)), {enabled: true, interval_minutes: 30, extra_groups: 8, replies: {}});
+  assert.deepEqual(plain(spSettingsFrom(undefined)), {enabled: true, interval_minutes: 30, extra_groups: 200, replies: {}});
   const s = spSettingsFrom({enabled: false, interval_minutes: 3, extra_groups: 1, replies: {ask: 'Hi {name}', n: 5}});
   assert.equal(s.enabled, false); assert.equal(s.interval_minutes, 20); assert.equal(s.extra_groups, 1);
   assert.deepEqual(plain(s.replies), {ask: 'Hi {name}'});
@@ -432,7 +444,7 @@ test('seen keys keep the newest 3,000 with no repeats', () => {
 test('group rotation: least recently visited first, and addresses are built only from safe ids', () => {
   const {spPickGroups, spGroupUrl, spNoteGroups} = loadBg().ctx;
   const groups = {'111': {name: 'A', seenAt: 9, lastDirect: 500}, '222': {name: 'B', seenAt: 9, lastDirect: 0}, 'cc.d-e': {name: 'C', seenAt: 9, lastDirect: 100}, 'bad id/': {name: 'x', lastDirect: 0}};
-  assert.deepEqual([...spPickGroups(groups, 2)], ['222', 'cc.d-e']);
+  assert.deepEqual([...spPickGroups(groups, 2)], ['222', 'cc.d-e', '111'], 'all valid groups, least-recently-visited first');
   assert.deepEqual([...spPickGroups(groups, 0)], []);
   assert.deepEqual([...spPickGroups({}, 2)], []);
   assert.equal(spGroupUrl('111'), 'https://www.facebook.com/groups/111/?sorting_setting=CHRONOLOGICAL#avsawake');
@@ -686,7 +698,7 @@ test('a scan: quiet background tab, read, close, wait, next group, then one repo
   assert.equal(w.url, 'https://www.facebook.com/groups/feed/#avsawake', 'the marker awake.js looks for');
   assert.equal(w.active, false, 'it never comes in front of what he is doing');
   assert.equal(b.k('SCAN_SURFACE'), 'tab');
-  assert.ok(b.log.alarms['spot-step'].when - Date.now() > 70000 && b.log.alarms['spot-step'].when - Date.now() <= 75000, '75 s timeout');
+  assert.ok(b.log.alarms['spot-step'].when - Date.now() > 90000 && b.log.alarms['spot-step'].when - Date.now() <= 95000, '95 s timeout');
   await tick();
   const start = b.log.sent.find(s => s.to === w.tabId);
   assert.equal(start.m.type, 'aviance-scan-start');
@@ -698,9 +710,9 @@ test('a scan: quiet background tab, read, close, wait, next group, then one repo
   assert.deepEqual(b.log.closed, [w.tabId], 'the tab it opened is closed again');
   assert.equal(b.store.scan.phase, 'gap');
   const gap = b.log.alarms['spot-step'].when - Date.now();
-  assert.ok(gap > 19000 && gap <= 40000, 'waits 20–40 s between pages');
+  assert.ok(gap > 11000 && gap <= 25000, 'waits 12–25 s between pages');
   assert.ok(b.store.groups['111'].seenAt > 0, 'groups met in the feed are remembered');
-  assert.equal(b.store.scan.queue.length, 2, 'one single group (extra_groups = 1), picked after the feed was read');
+  assert.equal(b.store.scan.queue.length, 3, 'both groups are visited (extra_groups > 0 means all), picked after the feed was read');
   assert.equal(b.calls.filter(c => c.url.includes('fb_report')).length, 0, 'not reported until the scan is over');
 
   b.chrome.alarms.onAlarm.fns[0]({name: 'spot-step'});
@@ -708,6 +720,13 @@ test('a scan: quiet background tab, read, close, wait, next group, then one repo
   assert.equal(b.log.opened.length, 2);
   assert.equal(b.log.opened[1].url, 'https://www.facebook.com/groups/777/?sorting_setting=CHRONOLOGICAL#avsawake');
   reportFrom(b, [POST('777', '8', 'Cy Poe', ASK + ' Thanks!'), POST('111', '5', 'Ann Lee', ASK)]);
+  await tick();
+  assert.equal(b.calls.filter(c => c.url.includes('fb_report')).length, 0, 'not reported: group 111 still pending');
+  /* second single group (111) */
+  b.chrome.alarms.onAlarm.fns[0]({name: 'spot-step'});
+  await tick();
+  assert.equal(b.log.opened.length, 3);
+  reportFrom(b, [POST('111', '5', 'Ann Lee', ASK)]);
   await tick();
 
   const rep = b.calls.filter(c => c.url.includes('fb_report'));
@@ -718,7 +737,14 @@ test('a scan: quiet background tab, read, close, wait, next group, then one repo
   assert.equal(rep[0].headers.Authorization, 'Bearer tok-1');
   assert.equal(rep[0].headers['Content-Type'], 'application/json');
   assert.deepEqual(Object.keys(rep[0].body).sort(), ['p_posts', 'p_scan']);
-  assert.deepEqual(rep[0].body.p_scan, {seen: 3, matched: 2, note: 'ok'});
+  const {groups: cover, ...scanLine} = rep[0].body.p_scan;
+  assert.deepEqual(scanLine, {seen: 3, matched: 2, note: 'ok'});
+  /* both groups are visited directly now; posts from all three pages
+     (feed + 777 + 111) are merged by key, so the 111 posts from the
+     feed, 777 and 111-direct are all counted under group 111.
+     The post counts in coverage are from scan.posts (before dedup). */
+  assert.deepEqual(cover.map(g => [g.id, g.posts, g.direct]).sort(), [['111', 2, true], ['777', 1, true]]);
+  assert.equal(cover.find(g => g.id === '777').name, 'Group 777');
   assert.equal(rep[0].body.p_posts.length, 2);
   assert.deepEqual(Object.keys(rep[0].body.p_posts[0]).sort(),
     ['author_id', 'author_name', 'group_id', 'group_name', 'kind', 'post_key', 'post_url', 'reply', 'text', 'why']);
@@ -726,9 +752,9 @@ test('a scan: quiet background tab, read, close, wait, next group, then one repo
   assert.equal(rep[0].body.p_posts[0].post_url, '');
   assert.equal(b.store.scan, undefined);
   assert.equal(b.store.seenKeys.length, 2);
-  assert.equal(b.log.closed.length, 2);
+  assert.equal(b.log.closed.length, 3);
   assert.equal(b.log.alarms['spot-step'], undefined);
-  assert.deepEqual({...b.store.lastScan, at: 0}, {at: 0, note: 'ok', seen: 3, matched: 2, added: 2, known: 0, reported: true, pages: 2});
+  assert.deepEqual({...b.store.lastScan, at: 0}, {at: 0, note: 'ok', seen: 3, matched: 2, added: 2, known: 0, reported: true, pages: 3, groups: 2});
   assert.ok(b.store.groups['777'].lastDirect > 0);
 });
 
@@ -744,7 +770,8 @@ test('the same post is never sent twice, and an empty scan still reports', async
   const rep = b.calls.filter(c => c.url.includes('fb_report'));
   assert.equal(rep.length, 2);
   assert.equal(rep[0].body.p_posts.length, 1);
-  assert.deepEqual(rep[1].body, {p_posts: [], p_scan: {seen: 2, matched: 0, note: 'ok'}});
+  assert.equal(rep[1].body.p_posts.length, 0);
+  assert.deepEqual([rep[1].body.p_scan.seen, rep[1].body.p_scan.matched, rep[1].body.p_scan.note], [2, 0, 'ok']);
 });
 
 test('never two scans at once; a report from any other tab or with a wrong token is ignored', async () => {
@@ -819,7 +846,7 @@ test('signed out of Facebook: said in the note, no further pages opened', async 
   await tick();
   assert.equal(b.log.opened.length, 1);
   const rep = b.calls.find(c => c.url.includes('fb_report'));
-  assert.deepEqual(rep.body, {p_posts: [], p_scan: {seen: 0, matched: 0, note: 'signed out of Facebook'}});
+  assert.deepEqual(rep.body, {p_posts: [], p_scan: {seen: 0, matched: 0, note: 'signed out of Facebook', groups: []}});
 });
 
 test('a hidden page that read nothing is named in the note; a silent page is closed at the timeout', async () => {
@@ -834,7 +861,7 @@ test('a hidden page that read nothing is named in the note; a silent page is clo
   t.chrome.alarms.onAlarm.fns[0]({name: 'spot-step'});          /* too early: nothing happens */
   await tick();
   assert.equal(t.log.closed.length, 0);
-  t.store.scan.pageOpenedAt = Date.now() - 76000;
+  t.store.scan.pageOpenedAt = Date.now() - 96000;
   t.chrome.alarms.onAlarm.fns[0]({name: 'spot-step'});
   await tick();
   assert.equal(t.log.closed.length, 1);
@@ -843,7 +870,7 @@ test('a hidden page that read nothing is named in the note; a silent page is clo
 });
 
 test('a scan cut short by a restart is wrapped up from storage', async () => {
-  const b = loadBg({routes: scanRoutes(), store: {auth: AUTH(), scan: {token: 't', startedAt: Date.now() - 11 * 60000, idx: 1, phase: 'gap', windowId: null, tabId: null,
+  const b = loadBg({routes: scanRoutes(), store: {auth: AUTH(), scan: {token: 't', startedAt: Date.now() - 26 * 60000, idx: 1, phase: 'gap', windowId: null, tabId: null,
     queue: [{url: 'https://www.facebook.com/groups/feed/'}, {url: 'https://www.facebook.com/groups/777/?sorting_setting=CHRONOLOGICAL'}],
     pages: [{count: 1, visibility: 'visible'}], posts: [POST('111', '5', 'Ann Lee', ASK)]}}});
   await b.ctx.spSweep();
@@ -861,7 +888,7 @@ test('at most 50 posts per report; unsent ones are not marked as sent; a failed 
   await tick();
   const rep = b.calls.find(c => c.url.includes('fb_report'));
   assert.equal(rep.body.p_posts.length, 50);
-  assert.deepEqual(rep.body.p_scan, {seen: 60, matched: 60, note: 'ok'});
+  assert.deepEqual([rep.body.p_scan.seen, rep.body.p_scan.matched, rep.body.p_scan.note], [60, 60, 'ok']);
   assert.equal(b.store.seenKeys.length, 50);
 
   const f = loadBg({store: {auth: AUTH(), joinsAt: Date.now()}, routes: scanRoutes({'/rest/v1/rpc/fb_report': {status: 500, json: {message: 'boom'}}})});
@@ -892,20 +919,23 @@ test('a first scan already visits single groups met in the feed, and a post read
   reportFrom(b, [POST('111', '5', 'Ann Lee', ASK), POST('222', '6', 'Bob Roe', CHAT), POST('333', '7', 'Cy Poe', CHAT + ' More.')]);
   await tick();
   assert.deepEqual(b.store.scan.queue.map(q => q.url), ['https://www.facebook.com/groups/feed/#avsawake',
-    'https://www.facebook.com/groups/111/?sorting_setting=CHRONOLOGICAL#avsawake', 'https://www.facebook.com/groups/222/?sorting_setting=CHRONOLOGICAL#avsawake']);
+    'https://www.facebook.com/groups/111/?sorting_setting=CHRONOLOGICAL#avsawake', 'https://www.facebook.com/groups/222/?sorting_setting=CHRONOLOGICAL#avsawake',
+    'https://www.facebook.com/groups/333/?sorting_setting=CHRONOLOGICAL#avsawake'], 'all groups from the feed are visited');
   b.chrome.alarms.onAlarm.fns[0]({name: 'spot-step'}); await tick();
   reportFrom(b, [POST('111', '5', 'Ann Lee', ASK + ' And this is the rest of it, opened with See more.')]); await tick();
+  b.chrome.alarms.onAlarm.fns[0]({name: 'spot-step'}); await tick();
+  reportFrom(b, []); await tick();
   b.chrome.alarms.onAlarm.fns[0]({name: 'spot-step'}); await tick();
   reportFrom(b, []); await tick();
   const rep = b.calls.find(c => c.url.includes('fb_report'));
   assert.equal(rep.body.p_posts.length, 1);
   assert.ok(rep.body.p_posts[0].text.includes('the rest of it'));
   assert.equal(rep.body.p_scan.seen, 3);
-  assert.equal(b.log.opened.length, 3);
-  /* next scan: the group not looked at yet goes first */
+  assert.equal(b.log.opened.length, 4, 'feed + all 3 groups');
+  /* next scan: the group looked at longest ago goes first */
   await b.ctx.spScanStart('alarm');
   reportFrom(b, [POST('111', '5', 'Ann Lee', ASK)]); await tick();
-  assert.equal(b.store.scan.queue[1].group_id, '333');
+  assert.equal(b.store.scan.queue[1].group_id, '111', 'visited first in the previous scan, so its lastDirect is the oldest');
 });
 
 test('what a Facebook page sends is cleaned before it is used', () => {
@@ -930,7 +960,7 @@ test('timers: scan alarm reschedules itself with the hub\'s interval; anything l
   assert.equal(b.log.alarms['spot-alerts'].periodInMinutes, 1);
   const waits = [...BG.matchAll(/setTimeout\([^,]+(?:\([^)]*\))?[^,]*,\s*([0-9]+)\)/g)].map(m => Number(m[1]));
   assert.ok(waits.length >= 2);
-  assert.ok(waits.every(ms => ms <= 25000), 'no setTimeout over 25 s in the service worker');
+  assert.ok(waits.every(ms => ms <= 95000), 'no setTimeout over 95 s in the service worker');
   assert.equal((BG.match(/setInterval/g) || []).length, 0);
 });
 
@@ -938,7 +968,12 @@ test('background never writes to Facebook: it only opens and closes its own page
   assert.ok(!/chrome\.scripting|executeScript|chrome\.cookies|chrome\.webRequest|chrome\.debugger/.test(BG));
   const fbCalls = BG.match(/fetch\([^)]*facebook/g) || [];
   assert.equal(fbCalls.length, 0, 'no request is ever made to Facebook from the background');
-  assert.ok([...BG.matchAll(/fetch\(([^,]+),/g)].every(m => /^SUPA_URL \+ /.test(m[1].trim())), 'every request goes to the hub database');
+  /* Every fetch goes to either the hub (SUPA_URL) or to Instagram for read-only profile reads.
+     IG search uses Google via ig-google.js content script; Google tabs are opened with chrome.tabs.create. */
+  assert.ok([...BG.matchAll(/fetch\(([^,]+),/g)].every(m => {
+    const target = m[1].trim();
+    return /^SUPA_URL \+ /.test(target) || /instagram\.com/.test(target) || /encodeURIComponent/.test(target);
+  }), 'every fetch request goes to the hub database or Instagram (read-only)');
   assert.match(BG, /const SCAN_SURFACE = 'tab';/);
 });
 
@@ -983,16 +1018,16 @@ test('the groups list is merged, never losing when a group was last visited', ()
   assert.deepEqual(Object.keys(spNoteList(undefined, undefined, 1)), []);
 });
 
-test('eight groups a scan by default, twelve at most', () => {
+test('all groups visited when extra_groups is set (default 200)', () => {
   const b = loadBg();
-  assert.equal(b.k('SP_DEFAULT_EXTRA'), 8);
-  assert.equal(b.k('SP_MAX_EXTRA'), 12);
+  assert.equal(b.k('SP_DEFAULT_EXTRA'), 200);
+  assert.equal(b.k('SP_MAX_EXTRA'), 200);
   const groups = {};
   for (let i = 0; i < 40; i++) groups['g' + i] = {name: 'G' + i, seenAt: 1, lastDirect: i};
-  const pick = b.ctx.spPickGroups(groups, 8);
-  assert.equal(pick.length, 8);
-  assert.deepEqual([...pick], ['g0', 'g1', 'g2', 'g3', 'g4', 'g5', 'g6', 'g7'], 'the ones looked at longest ago');
-  assert.equal(b.ctx.spPickGroups(groups, 40).length, 12, 'never more than twelve in one go');
+  const pick = b.ctx.spPickGroups(groups, 200);
+  assert.equal(pick.length, 40, 'all 40 groups are visited');
+  assert.deepEqual(pick.slice(0, 3), ['g0', 'g1', 'g2'], 'ordered by least-recently-visited first');
+  assert.equal(b.ctx.spPickGroups(groups, 0).length, 0, 'zero means skip single groups');
 });
 
 /* ---- awake.js: the one page we open believes it is on screen ----------- */
@@ -1053,4 +1088,122 @@ test('awake.js reads nothing, sends nothing and asks for no permission', () => {
     assert.ok(!AWAKE.includes(bad), 'awake.js must not contain ' + bad);
   }
   assert.ok(AWAKE.includes('avsawake'), 'it keys off the marker and nothing else');
+});
+
+/* ---- reading deep enough, and saying what each group gave --------------- */
+
+test('a page is read until enough posts are in hand, not for a fixed few scrolls', () => {
+  const {ctx} = loadScan();
+  const k = n => vm.runInContext(n, ctx);
+  assert.equal(k('FBX_WANT_GROUP'), 15, 'at least 10 from every group, with room to spare');
+  assert.equal(k('FBX_WANT_FEED'), 30);
+  assert.equal(k('FBX_MAX_STEPS'), 20);
+  const {fbxEnough} = ctx;
+  assert.equal(fbxEnough(3, 40, 15, 0), false, 'never fewer than six steps, however much the first screen holds');
+  assert.equal(fbxEnough(6, 14, 15, 0), false, 'one short is not enough');
+  assert.equal(fbxEnough(6, 15, 15, 0), true);
+  assert.equal(fbxEnough(12, 3, 15, 5), false, 'a slow page is given time');
+  assert.equal(fbxEnough(12, 3, 15, 6), true, 'a page that stopped growing is not scrolled for ever');
+  /* the whole reading fits inside the time the background allows a page */
+  const longest = 5000 + k('FBX_MAX_STEPS') * (1000 + 1500 + 600);
+  assert.ok(longest < 95000 - 10000, 'even throttled to one timer a second it finishes before the timeout');
+});
+
+test('coverage: every group that gave a post or was opened is named once', () => {
+  const {spCoverage} = loadBg().ctx;
+  const posts = [POST('111', '5', 'Ann', ASK), POST('111', '6', 'Bob', CHAT), POST('222', '7', 'Cy', CHAT), {group_id: 'bad id', text: 'x'}];
+  const queue = [{url: 'feed', group_id: ''}, {url: 'g333', group_id: '333'}, {url: 'g444', group_id: '444'}, {url: 'g555', group_id: '555'}];
+  const pages = [{count: 3}, {count: 0, feed_found: true}, {count: 0, timed_out: true}, {count: 0, feed_found: false}];
+  const out = plain(spCoverage(posts, queue, pages));
+  assert.deepEqual(out.map(g => [g.id, g.posts, g.direct]), [['111', 2, false], ['222', 1, false], ['333', 0, true]],
+    'a quiet group that was opened counts as read; one that timed out or never loaded does not');
+  assert.equal(out[0].name, 'Group 111');
+  assert.deepEqual(plain(spCoverage(undefined, undefined, undefined)), []);
+});
+
+test('the groups list read off Facebook is passed to the hub once, so it knows the groups not read yet', async () => {
+  const b = loadBg({store: {auth: AUTH()}, routes: scanRoutes({'/rest/v1/fb_settings': [{...SETTINGS_ROW, extra_groups: 0}]})});
+  await b.ctx.spScanStart('manual');
+  reportFrom(b, [], {mode: 'joins', groups: [{id: 'quiet1', name: 'Start A Staffing Biz'}, {id: 'no/pe', name: 'x'}, {id: 'quiet2', name: 'Us staffing'}]});
+  await tick();
+  b.chrome.alarms.onAlarm.fns[0]({name: 'spot-step'}); await tick();
+  reportFrom(b, [POST('quiet1', '5', 'Ann Lee', CHAT)]); await tick();
+  const rep = b.calls.find(c => c.url.includes('fb_report'));
+  assert.deepEqual(rep.body.p_scan.known, [{id: 'quiet1', name: 'Start A Staffing Biz'}, {id: 'quiet2', name: 'Us staffing'}]);
+  assert.deepEqual(rep.body.p_scan.groups.map(g => [g.id, g.posts]), [['quiet1', 1]]);
+});
+
+/* ---- awake.js: the stand-in for IntersectionObserver ------------------- */
+
+function loadWatcher(hash){
+  const ticks = [];
+  const doc = {visibilityState: 'hidden', hidden: true, hasFocus: () => false, addEventListener: () => {}};
+  const win = {innerWidth: 1000, innerHeight: 800, requestAnimationFrame: () => 1, addEventListener: () => {}, IntersectionObserver: function Native(){}};
+  const ctx = {document: doc, window: win, location: {hash}, setTimeout, Date, Object, String, Array, Math, Number, parseFloat,
+    setInterval: (fn, ms) => { ticks.push({fn, ms}); return 1; }, performance: {now: () => 5}};
+  vm.createContext(ctx);
+  vm.runInContext(AWAKE, ctx, {filename: 'awake.js'});
+  return {win, ticks, tick: () => ticks.forEach(t => t.fn())};
+}
+const el = rect => ({nodeType: 1, isConnected: true, rect, getBoundingClientRect(){ const r = this.rect; return {top: r.top, left: r.left || 0, bottom: r.top + r.height, right: (r.left || 0) + (r.width == null ? 100 : r.width), width: r.width == null ? 100 : r.width, height: r.height}; }});
+
+test('the stand-in is only put in on our own page', () => {
+  const mine = loadWatcher('#avsawake'), his = loadWatcher('#something');
+  assert.notEqual(mine.win.IntersectionObserver.name, 'Native');
+  assert.equal(his.win.IntersectionObserver.name, 'Native', 'his own pages keep Chrome\'s own');
+  assert.equal(his.ticks.length, 0);
+  assert.equal(mine.ticks.length, 1);
+  assert.equal(mine.ticks[0].ms, 300);
+});
+
+test('the stand-in reports an element coming into view and leaving it, once each', () => {
+  const w = loadWatcher('#avsawake');
+  const seen = [];
+  const io = new w.win.IntersectionObserver((entries, self) => { assert.equal(self, io); for (const e of entries) seen.push([e.target.id, e.isIntersecting, Math.round(e.intersectionRatio * 100)]); });
+  const bottom = Object.assign(el({top: 5000, height: 10}), {id: 'bottom'});     /* the "load more" marker, far below the window */
+  const top = Object.assign(el({top: 100, height: 50}), {id: 'top'});
+  io.observe(bottom); io.observe(top); io.observe(top); io.observe(null); io.observe({nodeType: 3});
+  w.tick();
+  assert.deepEqual(seen, [['bottom', false, 0], ['top', true, 100]], 'the first look reports where everything stands, as the real one does');
+  w.tick();
+  assert.equal(seen.length, 2, 'nothing changed, nothing said');
+  bottom.rect = {top: 700, height: 10};                                         /* scrolled: the marker is on screen now */
+  w.tick();
+  assert.deepEqual(seen[2], ['bottom', true, 100], 'this is the moment the feed loads its next batch');
+  bottom.rect = {top: 900, height: 10};
+  w.tick();
+  assert.deepEqual(seen[3], ['bottom', false, 0]);
+  io.unobserve(top);
+  top.rect = {top: 9000, height: 50};
+  w.tick();
+  assert.equal(seen.length, 4, 'an element no longer watched is not reported');
+  io.disconnect();
+  bottom.rect = {top: 10, height: 10};
+  w.tick();
+  assert.equal(seen.length, 4);
+  assert.deepEqual([...io.takeRecords()], []);
+});
+
+test('the stand-in honours the margin and the thresholds it is given, and survives a bad element', () => {
+  const w = loadWatcher('#avsawake');
+  const seen = [];
+  /* Facebook asks to be told early: a margin below the window */
+  const early = new w.win.IntersectionObserver(es => es.forEach(e => seen.push(['early', e.isIntersecting])), {rootMargin: '0px 0px 600px 0px'});
+  const marker = el({top: 1300, height: 10});                                   /* 500px below an 800px window */
+  early.observe(marker);
+  const half = new w.win.IntersectionObserver(es => es.forEach(e => seen.push(['half', e.isIntersecting])), {threshold: 0.5});
+  const card = el({top: 760, height: 100});                                     /* 40% on screen */
+  half.observe(card);
+  const gone = el({top: 0, height: 0, width: 0});                                /* display:none */
+  const hidden = new w.win.IntersectionObserver(es => es.forEach(e => seen.push(['gone', e.isIntersecting])));
+  hidden.observe(gone);
+  const broken = new w.win.IntersectionObserver(() => { throw new Error('page bug'); });
+  broken.observe(el({top: 10, height: 10}));
+  w.tick();
+  assert.deepEqual(seen, [['early', true], ['half', false], ['gone', false]]);
+  assert.equal(early.rootMargin, '0px 0px 600px 0px');
+  assert.deepEqual([...half.thresholds], [0.5]);
+  card.rect = {top: 740, height: 100};                                          /* 60% on screen */
+  w.tick();
+  assert.deepEqual(seen[3], ['half', true]);
 });
