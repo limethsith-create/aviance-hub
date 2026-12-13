@@ -13,6 +13,7 @@
   "host_permissions": [
     "https://www.facebook.com/*",
     "https://www.instagram.com/*",
+    "https://www.google.com/*",
     "https://zjbxnkpktbghhudjbxhk.supabase.co/*",
     "https://aviance.store/*"
   ],
@@ -47,6 +48,16 @@
       ],
       "js": [
         "ig-scan.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": false
+    },
+    {
+      "matches": [
+        "https://www.google.com/*"
+      ],
+      "js": [
+        "ig-google.js"
       ],
       "run_at": "document_idle",
       "all_frames": false

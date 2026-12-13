@@ -61,33 +61,81 @@ const ALARM_SCAN = 'spot-scan', ALARM_STEP = 'spot-step', ALARM_TICK = 'spot-ale
 const ALARM_IG = 'spot-ig';
 
 /* ---- Instagram scan constants ----------------------------------------- */
-/* Search uses a content script (ig-scan.js) in a background tab: it types
-   into Instagram's search box and reads the dropdown results. Short 2-word
-   terms return 5+ results each; long phrases return 0–1. */
-const IG_TERMS_PER_RUN = 8;          /* 8 short terms × ~5 results = ~40 candidates */
+/* Search uses Google (site:instagram.com) in a background tab, then fetches
+   each profile page from instagram.com for bio data. Google returns ~6-10
+   usernames per search vs Instagram's dropdown which gives 1-5. */
 const IG_KEEP_MAX = 40;
 const IG_PROFILE_DELAY_MS = 3000;    /* delay between fetching each profile page */
 const IG_MIN_POOL = 100;             /* keep searching until 100 new prospects in pool */
 const IG_SCAN_COOLDOWN_MS = 25 * 60 * 1000;  /* at most once per 25 min */
 const IG_MAX_PROFILES = 30;          /* fetch at most 30 profiles per scan */
 
-/* Short, broad search terms that return multiple results in Instagram's
-   dropdown. Rotated 8 at a time, 50 total = ~6 scans before repeating. */
-const IG_SEARCH_TERMS = [
-  'staffing agency', 'recruiting firm', 'staffing company', 'recruitment agency',
-  'healthcare staffing', 'nurse staffing', 'staffing founder', 'staffing ceo',
-  'temp agency', 'talent agency', 'staffing solutions', 'recruiting agency',
-  'staffing owner', 'recruitment firm', 'staffing business', 'workforce solutions',
-  'medical staffing', 'travel nursing', 'staffing entrepreneur', 'staffing llc',
-  'hiring agency', 'employment agency', 'staffing texas', 'staffing florida',
-  'staffing california', 'staffing georgia', 'staffing new york', 'staffing atlanta',
-  'staffing houston', 'staffing dallas', 'staffing miami', 'staffing chicago',
-  'staffing north carolina', 'staffing ohio', 'staffing arizona', 'staffing new jersey',
-  'staffing virginia', 'staffing tennessee', 'recruiting entrepreneur', 'recruiting ceo',
-  'staffing startup', 'direct hire', 'contract staffing', 'it staffing',
-  'light industrial staffing', 'executive recruiting', 'staffing franchise',
-  'staffing consultant', 'recruiting business', 'staffing partner'
+/* Google search queries. site:instagram.com restricts to IG profiles/posts.
+   Each returns ~6-10 usernames. 2 queries per scan.
+
+   Target avatars (from aviance.online — Aviance books B2B sales meetings
+   via cold email for companies with $10K+ deals):
+   1. Staffing/recruiting agency owners (core niche)
+   2. SaaS/tech founders who sell B2B
+   3. Marketing/creative/dev agency owners
+   4. Consulting firm owners
+   5. Insurance/financial services agency owners
+   6. IT/managed services/MSP owners
+   7. Commercial services (cleaning, construction, logistics)
+   8. People actively looking for lead gen / outbound help */
+const IG_GOOGLE_QUERIES = [
+  /* ---- staffing / recruiting (core niche) ---- */
+  'site:instagram.com "staffing agency" "owner"',
+  'site:instagram.com "staffing agency" "founder"',
+  'site:instagram.com "recruiting agency" "owner"',
+  'site:instagram.com "healthcare staffing" "owner"',
+  'site:instagram.com "nurse staffing" "agency"',
+  'site:instagram.com "recruiting firm" "founder"',
+  'site:instagram.com "staffing" "founder" "texas"',
+  'site:instagram.com "staffing" "owner" "florida"',
+  'site:instagram.com "temp agency" "owner"',
+  'site:instagram.com "executive recruiting" "founder"',
+  'site:instagram.com "it staffing" "owner"',
+  'site:instagram.com "staffing" "owner" "california"',
+  /* ---- SaaS / tech founders ---- */
+  'site:instagram.com "saas founder" "b2b"',
+  'site:instagram.com "saas" "founder" "outbound"',
+  'site:instagram.com "b2b saas" "ceo"',
+  'site:instagram.com "startup founder" "b2b sales"',
+  /* ---- marketing / creative agencies ---- */
+  'site:instagram.com "marketing agency" "owner" "b2b"',
+  'site:instagram.com "digital agency" "founder"',
+  'site:instagram.com "marketing agency" "founder" "clients"',
+  'site:instagram.com "web design agency" "owner"',
+  'site:instagram.com "branding agency" "founder"',
+  'site:instagram.com "seo agency" "owner"',
+  /* ---- consulting / professional services ---- */
+  'site:instagram.com "consulting firm" "founder"',
+  'site:instagram.com "business consultant" "b2b"',
+  'site:instagram.com "management consulting" "founder"',
+  /* ---- insurance / financial ---- */
+  'site:instagram.com "insurance agency" "owner"',
+  'site:instagram.com "insurance" "agency owner" "leads"',
+  'site:instagram.com "financial advisor" "b2b"',
+  /* ---- IT / managed services ---- */
+  'site:instagram.com "managed services" "owner"',
+  'site:instagram.com "msp" "owner" "it"',
+  'site:instagram.com "it services" "founder"',
+  'site:instagram.com "cybersecurity" "founder" "b2b"',
+  /* ---- real estate / construction / trades ---- */
+  'site:instagram.com "commercial real estate" "broker"',
+  'site:instagram.com "construction company" "owner" "b2b"',
+  'site:instagram.com "commercial cleaning" "owner"',
+  /* ---- logistics / supply chain ---- */
+  'site:instagram.com "logistics company" "owner"',
+  'site:instagram.com "freight broker" "owner"',
+  'site:instagram.com "trucking company" "owner"',
+  /* ---- people looking for lead gen help ---- */
+  'site:instagram.com "need more clients" "b2b"',
+  'site:instagram.com "cold email" "agency owner"',
+  'site:instagram.com "lead generation" "founder" "need"'
 ];
+const IG_QUERIES_PER_RUN = 2;         /* 2 Google searches per scan */
 
 /* ---- the judge (generated file; not written here) -------------------- */
 
@@ -788,16 +836,15 @@ async function spStatus(fresh){
 
 /* ---- JOB 3: Instagram prospect scan (every 30 min, no Apify) ----------- */
 
-/* Opens Instagram's search page in a background tab, sends the search terms
-   to ig-scan.js (content script), which types them into the search box and
-   reads the dropdown results. Then fetches each profile page for full bio
-   data, judges with igfJudge, and upserts good ones to ig_prospects.
+/* Searches Google for Instagram profiles (site:instagram.com) in a background
+   tab, reads the usernames via ig-google.js content script, then fetches each
+   profile page from instagram.com for full bio data, judges with igfJudge,
+   and upserts good ones to ig_prospects.
    All read-only: no follows, likes, comments or DMs. */
 
 function igSleep(ms){ return new Promise(r => setTimeout(r, ms)); }
 
-const IG_PAGE_TIMEOUT_MS = 90000;
-const IG_SEARCH_PAGE = 'https://www.instagram.com/explore/search/';
+const IG_PAGE_TIMEOUT_MS = 30000;
 
 /* Fetch a user's profile page and extract structured data from the HTML JSON.
    Instagram embeds profile data in <script type="application/json" data-sjs>. */
@@ -865,16 +912,16 @@ function igNormalizeUser(u){
   };
 }
 
-/* Open Instagram search in a background tab, send terms to ig-scan.js,
+/* Open one Google search in a background tab, send the message to ig-google.js,
    get usernames back, close the tab. */
-async function igSearchViaTab(terms){
+async function igGoogleSearch(query){
   let tabId = null;
   try {
-    const tab = await chrome.tabs.create({url: IG_SEARCH_PAGE, active: false});
+    const url = 'https://www.google.com/search?q=' + encodeURIComponent(query) + '&num=20';
+    const tab = await chrome.tabs.create({url, active: false});
     tabId = tab.id;
-    /* wait for the page to load */
     await new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error('page load timeout')), 30000);
+      const timeout = setTimeout(() => reject(new Error('page load timeout')), 20000);
       const listener = (id, info) => {
         if (id === tabId && info.status === 'complete') {
           chrome.tabs.onUpdated.removeListener(listener);
@@ -884,35 +931,31 @@ async function igSearchViaTab(terms){
       };
       chrome.tabs.onUpdated.addListener(listener);
     });
-    /* give the page a moment to render the search UI */
-    await igSleep(3000);
-    /* send the search terms to ig-scan.js */
+    await igSleep(2000);
     const result = await new Promise((resolve, reject) => {
       const timeout = setTimeout(() => reject(new Error('content script timeout')), IG_PAGE_TIMEOUT_MS);
-      chrome.tabs.sendMessage(tabId, {type: 'ig-search', terms: terms}, response => {
+      chrome.tabs.sendMessage(tabId, {type: 'ig-google-read'}, response => {
         clearTimeout(timeout);
         if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
-        else resolve(response || {ok: false, users: []});
+        else resolve(response || {ok: false, usernames: []});
       });
     });
     return result;
   } catch (e) {
-    return {ok: false, users: [], error: String(e && e.message || e).slice(0, 120)};
+    return {ok: false, usernames: [], error: String(e && e.message || e).slice(0, 120)};
   } finally {
     if (tabId != null) try { await chrome.tabs.remove(tabId); } catch (_) {}
   }
 }
 
-/* The full Instagram scan: open search tab, get usernames, fetch profiles,
-   judge, report to hub. All read-only. */
+/* The full Instagram scan: Google search for IG profiles, fetch each profile
+   page, judge, report to hub. All read-only. */
 async function igRunScan(){
   if (!(await stGet('auth', null))) return {ok: false, why: 'signed-out'};
   const now = Date.now();
   const lastIg = await stGet('igLastScan', null);
-  /* only once per 25 minutes */
   if (lastIg && now - Number(lastIg.at || 0) < IG_SCAN_COOLDOWN_MS) return {ok: true, why: 'recent'};
 
-  /* check how many 'new' prospects are in the pool */
   const poolR = await spApi('/rest/v1/ig_prospects?status=eq.new&select=id', {method: 'GET'});
   const poolSize = poolR.ok && Array.isArray(poolR.data) ? poolR.data.length : 999;
   if (poolSize >= IG_MIN_POOL) {
@@ -920,28 +963,30 @@ async function igRunScan(){
     return {ok: true, why: 'pool-full', pool: poolSize};
   }
 
-  /* pick which terms to search — rotate through IG_SEARCH_TERMS */
+  /* pick which Google queries to run this scan */
   const runCount = Number(await stGet('igRunCount', 0)) || 0;
-  const start = (runCount * IG_TERMS_PER_RUN) % IG_SEARCH_TERMS.length;
-  const terms = [];
-  for (let i = 0; i < IG_TERMS_PER_RUN; i++) terms.push(IG_SEARCH_TERMS[(start + i) % IG_SEARCH_TERMS.length]);
+  const start = (runCount * IG_QUERIES_PER_RUN) % IG_GOOGLE_QUERIES.length;
+  const queries = [];
+  for (let i = 0; i < IG_QUERIES_PER_RUN; i++) queries.push(IG_GOOGLE_QUERIES[(start + i) % IG_GOOGLE_QUERIES.length]);
 
-  /* search via a background tab + content script */
-  const searchResult = await igSearchViaTab(terms);
+  /* run each Google search and collect usernames */
   const candidates = new Map();
-  if (searchResult.ok && Array.isArray(searchResult.users)) {
-    for (const u of searchResult.users) {
-      if (u && u.username && !candidates.has(u.username)) {
-        candidates.set(u.username, {username: u.username, fullName: u.fullName || ''});
+  for (let i = 0; i < queries.length; i++) {
+    if (i > 0) await igSleep(5000 + Math.floor(Math.random() * 3000));
+    const result = await igGoogleSearch(queries[i]);
+    if (result.ok && Array.isArray(result.usernames)) {
+      for (const username of result.usernames) {
+        if (username && !candidates.has(username)) {
+          candidates.set(username, {username});
+        }
       }
     }
   }
 
   if (candidates.size === 0) {
-    const note = searchResult.error ? 'search failed: ' + searchResult.error : 'no search results';
-    await stSet({igLastScan: {at: now, note, terms: terms.join(', '), found: 0, kept: 0}});
+    await stSet({igLastScan: {at: now, note: 'no results from Google', queries: queries.join(' | '), found: 0, kept: 0}});
     await stSet({igRunCount: runCount + 1});
-    return {ok: true, found: 0, kept: 0, note};
+    return {ok: true, found: 0, kept: 0};
   }
 
   /* fetch full profiles for each candidate */
@@ -1010,7 +1055,7 @@ async function igRunScan(){
     }});
   }
 
-  const result = {at: now, terms: terms.join(', '), found: candidates.size, profiles: fetched, kept: picks.length, added, note: 'ok'};
+  const result = {at: now, queries: queries.join(' | '), found: candidates.size, profiles: fetched, kept: picks.length, added, note: 'ok'};
   await stSet({igLastScan: result, igRunCount: runCount + 1});
   return {ok: true, found: candidates.size, kept: picks.length, added};
 }

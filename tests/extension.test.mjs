@@ -127,7 +127,7 @@ test('manifest: MV3, named, and only the allowed permissions and sites', () => {
   assert.equal(MANIFEST.name, 'Aviance Spotter');
   assert.deepEqual([...MANIFEST.permissions].sort(), ['alarms', 'notifications', 'storage']);
   assert.deepEqual([...MANIFEST.host_permissions].sort(), [
-    'https://aviance.store/*', 'https://www.facebook.com/*', 'https://www.instagram.com/*', 'https://zjbxnkpktbghhudjbxhk.supabase.co/*']);
+    'https://aviance.store/*', 'https://www.facebook.com/*', 'https://www.google.com/*', 'https://www.instagram.com/*', 'https://zjbxnkpktbghhudjbxhk.supabase.co/*']);
   assert.equal(MANIFEST.optional_permissions, undefined);
   assert.equal(MANIFEST.optional_host_permissions, undefined);
   assert.equal(MANIFEST.externally_connectable, undefined);
@@ -141,11 +141,13 @@ test('manifest: MV3, named, and only the allowed permissions and sites', () => {
 test('manifest: classic service worker, content scripts on facebook.com, strict CSP', () => {
   assert.equal(MANIFEST.background.service_worker, 'background.js');
   assert.equal(MANIFEST.background.type, undefined, 'classic worker so importScripts works');
-  assert.equal(MANIFEST.content_scripts.length, 3);
+  assert.equal(MANIFEST.content_scripts.length, 4);
   const fbScripts = MANIFEST.content_scripts.filter(c => c.matches[0] === 'https://www.facebook.com/*');
   const igScripts = MANIFEST.content_scripts.filter(c => c.matches[0] === 'https://www.instagram.com/*');
+  const googleScripts = MANIFEST.content_scripts.filter(c => c.matches[0] === 'https://www.google.com/*');
   assert.equal(fbScripts.length, 2, 'two content scripts for facebook.com');
   assert.equal(igScripts.length, 1, 'one content script for instagram.com');
+  assert.equal(googleScripts.length, 1, 'one content script for google.com');
   for (const cs of MANIFEST.content_scripts) {
     assert.notEqual(cs.all_frames, true);
   }
@@ -967,11 +969,11 @@ test('background never writes to Facebook: it only opens and closes its own page
   const fbCalls = BG.match(/fetch\([^)]*facebook/g) || [];
   assert.equal(fbCalls.length, 0, 'no request is ever made to Facebook from the background');
   /* Every fetch goes to either the hub (SUPA_URL) or to Instagram for read-only profile reads.
-     The IG search now uses a content script (ig-scan.js) in a tab, not a fetch from background. */
+     IG search uses Google via ig-google.js content script; Google tabs are opened with chrome.tabs.create. */
   assert.ok([...BG.matchAll(/fetch\(([^,]+),/g)].every(m => {
     const target = m[1].trim();
     return /^SUPA_URL \+ /.test(target) || /instagram\.com/.test(target) || /encodeURIComponent/.test(target);
-  }), 'every request goes to the hub database or Instagram (read-only)');
+  }), 'every fetch request goes to the hub database or Instagram (read-only)');
   assert.match(BG, /const SCAN_SURFACE = 'tab';/);
 });
 
