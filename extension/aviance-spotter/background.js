@@ -63,12 +63,13 @@ const ALARM_IG = 'spot-ig';
 /* ---- Instagram scan constants ----------------------------------------- */
 const IG_SEARCH_URL = 'https://www.instagram.com/web/search/topsearch/';
 const IG_PROFILE_URL = 'https://www.instagram.com/';
-const IG_TERMS_PER_RUN = 4;
-const IG_KEEP_MAX = 80;
+const IG_TERMS_PER_RUN = 2;          /* fewer terms per run since we run often */
+const IG_KEEP_MAX = 40;
 const IG_PROFILE_DELAY_MS = 3000;    /* delay between fetching each profile page */
 const IG_SEARCH_DELAY_MS = 5000;     /* delay between search queries */
-const IG_SCAN_HOUR = 8;              /* run at 8 AM ET (13:30 Sri Lanka) */
-const IG_MIN_POOL = 10;              /* only run if fewer than this many 'new' in pool */
+const IG_MIN_POOL = 100;             /* keep searching until 100 new prospects in pool */
+const IG_SCAN_COOLDOWN_MS = 25 * 60 * 1000;  /* at most once per 25 min */
+const IG_MAX_PROFILES = 20;          /* fetch at most 20 profiles per scan (lighter) */
 
 /* ---- the judge (generated file; not written here) -------------------- */
 
@@ -883,8 +884,8 @@ async function igRunScan(){
   if (!(await stGet('auth', null))) return {ok: false, why: 'signed-out'};
   const now = Date.now();
   const lastIg = await stGet('igLastScan', null);
-  /* only once per 20 hours */
-  if (lastIg && now - Number(lastIg.at || 0) < 20 * 3600 * 1000) return {ok: true, why: 'recent'};
+  /* only once per 25 minutes */
+  if (lastIg && now - Number(lastIg.at || 0) < IG_SCAN_COOLDOWN_MS) return {ok: true, why: 'recent'};
 
   /* check how many 'new' prospects are in the pool */
   const poolR = await spApi('/rest/v1/ig_prospects?status=eq.new&select=id', {method: 'GET'});
@@ -919,7 +920,7 @@ async function igRunScan(){
   let fetched = 0;
   for (const [handle, partial] of candidates) {
     if (fetched > 0) await igSleep(IG_PROFILE_DELAY_MS);
-    if (fetched >= 60) break;    /* cap: don't pound Instagram */
+    if (fetched >= IG_MAX_PROFILES) break;    /* cap: don't pound Instagram */
     const profile = await igFetchProfile(handle);
     if (profile) {
       full.push(profile);
@@ -995,12 +996,12 @@ function igFirstName(fullName){
   return parts[0].slice(0, 60);
 }
 
-/* Schedule the IG alarm: once a day, next run at IG_SCAN_HOUR ET. */
+/* Schedule the IG alarm: every 30 minutes, same cadence as Facebook. */
 async function igSchedule(){
   const alarm = await chrome.alarms.get(ALARM_IG);
   if (alarm) return;
-  /* fire one minute after the extension loads, then daily */
-  await chrome.alarms.create(ALARM_IG, {delayInMinutes: 2, periodInMinutes: 60});
+  /* fire two minutes after the extension loads, then every 30 min */
+  await chrome.alarms.create(ALARM_IG, {delayInMinutes: 2, periodInMinutes: 30});
 }
 
 /* ---- wiring ------------------------------------------------------------ */
