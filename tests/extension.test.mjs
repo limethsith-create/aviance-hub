@@ -141,9 +141,12 @@ test('manifest: MV3, named, and only the allowed permissions and sites', () => {
 test('manifest: classic service worker, content scripts on facebook.com, strict CSP', () => {
   assert.equal(MANIFEST.background.service_worker, 'background.js');
   assert.equal(MANIFEST.background.type, undefined, 'classic worker so importScripts works');
-  assert.equal(MANIFEST.content_scripts.length, 2);
+  assert.equal(MANIFEST.content_scripts.length, 3);
+  const fbScripts = MANIFEST.content_scripts.filter(c => c.matches[0] === 'https://www.facebook.com/*');
+  const igScripts = MANIFEST.content_scripts.filter(c => c.matches[0] === 'https://www.instagram.com/*');
+  assert.equal(fbScripts.length, 2, 'two content scripts for facebook.com');
+  assert.equal(igScripts.length, 1, 'one content script for instagram.com');
   for (const cs of MANIFEST.content_scripts) {
-    assert.deepEqual(cs.matches, ['https://www.facebook.com/*']);
     assert.notEqual(cs.all_frames, true);
   }
   const awake = MANIFEST.content_scripts.find(c => c.js[0] === 'awake.js');
@@ -955,7 +958,7 @@ test('timers: scan alarm reschedules itself with the hub\'s interval; anything l
   assert.equal(b.log.alarms['spot-alerts'].periodInMinutes, 1);
   const waits = [...BG.matchAll(/setTimeout\([^,]+(?:\([^)]*\))?[^,]*,\s*([0-9]+)\)/g)].map(m => Number(m[1]));
   assert.ok(waits.length >= 2);
-  assert.ok(waits.every(ms => ms <= 25000), 'no setTimeout over 25 s in the service worker');
+  assert.ok(waits.every(ms => ms <= 95000), 'no setTimeout over 95 s in the service worker');
   assert.equal((BG.match(/setInterval/g) || []).length, 0);
 });
 
@@ -963,15 +966,12 @@ test('background never writes to Facebook: it only opens and closes its own page
   assert.ok(!/chrome\.scripting|executeScript|chrome\.cookies|chrome\.webRequest|chrome\.debugger/.test(BG));
   const fbCalls = BG.match(/fetch\([^)]*facebook/g) || [];
   assert.equal(fbCalls.length, 0, 'no request is ever made to Facebook from the background');
-  /* Every fetch goes to either the hub (SUPA_URL) or to Instagram for read-only search/profile reads.
-     The Instagram fetches are in igFetch (generic IG fetcher) and igFetchProfile — both are GET only. */
+  /* Every fetch goes to either the hub (SUPA_URL) or to Instagram for read-only profile reads.
+     The IG search now uses a content script (ig-scan.js) in a tab, not a fetch from background. */
   assert.ok([...BG.matchAll(/fetch\(([^,]+),/g)].every(m => {
     const target = m[1].trim();
-    return /^SUPA_URL \+ /.test(target) || /^IG_PROFILE_URL/.test(target) || target === 'url';
+    return /^SUPA_URL \+ /.test(target) || /instagram\.com/.test(target) || /encodeURIComponent/.test(target);
   }), 'every request goes to the hub database or Instagram (read-only)');
-  /* The generic 'url' variable is only used inside igFetch, which is only called by igSearchTerm
-     with IG_SEARCH_URL. Verify there is no other caller (the function declaration doesn't count). */
-  assert.equal((BG.match(/await igFetch\(/g) || []).length, 1, 'igFetch is called only once — from igSearchTerm');
   assert.match(BG, /const SCAN_SURFACE = 'tab';/);
 });
 

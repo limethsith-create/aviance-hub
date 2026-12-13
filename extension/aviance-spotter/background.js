@@ -61,8 +61,8 @@ const ALARM_SCAN = 'spot-scan', ALARM_STEP = 'spot-step', ALARM_TICK = 'spot-ale
 const ALARM_IG = 'spot-ig';
 
 /* ---- Instagram scan constants ----------------------------------------- */
-const IG_SEARCH_URL = 'https://www.instagram.com/web/search/topsearch/';
-const IG_PROFILE_URL = 'https://www.instagram.com/';
+/* IG_SEARCH_URL and IG_PROFILE_URL removed: search now uses a content script
+   (ig-scan.js) in a background tab, not the dead topsearch API. */
 const IG_TERMS_PER_RUN = 2;          /* fewer terms per run since we run often */
 const IG_KEEP_MAX = 40;
 const IG_PROFILE_DELAY_MS = 3000;    /* delay between fetching each profile page */
@@ -768,27 +768,18 @@ async function spStatus(fresh){
   };
 }
 
-/* ---- JOB 3: Instagram prospect scan (once a day, no Apify) ------------- */
+/* ---- JOB 3: Instagram prospect scan (every 30 min, no Apify) ----------- */
 
-/* Use Instagram's topsearch endpoint (the user is logged in, cookies are sent
-   because www.instagram.com is in host_permissions). Then fetch each profile
-   page to get full bio/follower data, judge with igfJudge, and upsert good
-   ones to ig_prospects. All read-only: no follows, likes, comments or DMs. */
+/* Opens Instagram's search page in a background tab, sends the search terms
+   to ig-scan.js (content script), which types them into the search box and
+   reads the dropdown results. Then fetches each profile page for full bio
+   data, judges with igfJudge, and upserts good ones to ig_prospects.
+   All read-only: no follows, likes, comments or DMs. */
 
-async function igFetch(url){
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 15000);
-  try {
-    const res = await fetch(url, {
-      signal: ctl.signal,
-      headers: {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-                'X-Requested-With': 'XMLHttpRequest', 'Accept': '*/*'}
-    });
-    return {ok: res.ok, status: res.status, data: await res.json().catch(() => null)};
-  } catch (e) {
-    return {ok: false, status: 0, data: null, error: String(e && e.message || e).slice(0, 120)};
-  } finally { clearTimeout(timer); }
-}
+function igSleep(ms){ return new Promise(r => setTimeout(r, ms)); }
+
+const IG_PAGE_TIMEOUT_MS = 90000;
+const IG_SEARCH_PAGE = 'https://www.instagram.com/explore/search/';
 
 /* Fetch a user's profile page and extract structured data from the HTML JSON.
    Instagram embeds profile data in <script type="application/json" data-sjs>. */
@@ -796,10 +787,9 @@ async function igFetchProfile(handle){
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 15000);
   try {
-    const res = await fetch(IG_PROFILE_URL + encodeURIComponent(handle) + '/', {
+    const res = await fetch('https://www.instagram.com/' + encodeURIComponent(handle) + '/', {
       signal: ctl.signal,
-      headers: {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-                'Accept': 'text/html,application/xhtml+xml'}
+      headers: {'Accept': 'text/html,application/xhtml+xml'}
     });
     if (!res.ok) return null;
     const html = await res.text();
@@ -808,8 +798,7 @@ async function igFetchProfile(handle){
   finally { clearTimeout(timer); }
 }
 
-/* Parse Instagram profile data out of the page HTML.
-   Looks for the user object in data-sjs JSON blobs. */
+/* Parse Instagram profile data out of the page HTML. */
 function igParseProfileHtml(html, handle){
   const blocks = html.match(/<script[^>]*type="application\/json"[^>]*data-sjs[^>]*>([\s\S]*?)<\/script>/gi);
   if (!blocks) return null;
@@ -826,21 +815,19 @@ function igParseProfileHtml(html, handle){
 }
 
 /* Recursively search a parsed JSON object for a user object matching the handle. */
-function igFindUser(obj, handle){
-  if (!obj || typeof obj !== 'object') return null;
-  /* direct match: an object with username matching our handle */
+function igFindUser(obj, handle, depth){
+  if (!obj || typeof obj !== 'object' || (depth || 0) > 12) return null;
   if (typeof obj.username === 'string' && obj.username.toLowerCase() === handle.toLowerCase() && typeof obj.full_name === 'string') {
     return igNormalizeUser(obj);
   }
   for (const key of Object.keys(obj)) {
-    const found = igFindUser(obj[key], handle);
+    const found = igFindUser(obj[key], handle, (depth || 0) + 1);
     if (found) return found;
   }
   return null;
 }
 
-/* Normalize an Instagram user object to the shape igfJudge expects
-   (same field names as Apify returns). */
+/* Normalize an Instagram user object to the shape igfJudge expects. */
 function igNormalizeUser(u){
   const followers = u.edge_followed_by ? u.edge_followed_by.count : u.follower_count;
   const following = u.edge_follow ? u.edge_follow.count : u.following_count;
@@ -860,26 +847,46 @@ function igNormalizeUser(u){
   };
 }
 
-/* Search Instagram for one query term and return user objects. */
-async function igSearchTerm(term){
-  const url = IG_SEARCH_URL + '?query=' + encodeURIComponent(term) + '&context=user';
-  const r = await igFetch(url);
-  if (!r.ok || !r.data || !Array.isArray(r.data.users)) return [];
-  return r.data.users.map(u => u && u.user ? {
-    username: String(u.user.username || '').toLowerCase(),
-    fullName: String(u.user.full_name || ''),
-    biography: '', /* topsearch gives no bio — we fetch profiles for that */
-    followersCount: typeof u.user.follower_count === 'number' ? u.user.follower_count : null,
-    isBusinessAccount: u.user.is_business === true || u.user.is_business_account === true,
-    private: u.user.is_private === true,
-    verified: u.user.is_verified === true
-  } : null).filter(Boolean);
+/* Open Instagram search in a background tab, send terms to ig-scan.js,
+   get usernames back, close the tab. */
+async function igSearchViaTab(terms){
+  let tabId = null;
+  try {
+    const tab = await chrome.tabs.create({url: IG_SEARCH_PAGE, active: false});
+    tabId = tab.id;
+    /* wait for the page to load */
+    await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('page load timeout')), 30000);
+      const listener = (id, info) => {
+        if (id === tabId && info.status === 'complete') {
+          chrome.tabs.onUpdated.removeListener(listener);
+          clearTimeout(timeout);
+          resolve();
+        }
+      };
+      chrome.tabs.onUpdated.addListener(listener);
+    });
+    /* give the page a moment to render the search UI */
+    await igSleep(3000);
+    /* send the search terms to ig-scan.js */
+    const result = await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('content script timeout')), IG_PAGE_TIMEOUT_MS);
+      chrome.tabs.sendMessage(tabId, {type: 'ig-search', terms: terms}, response => {
+        clearTimeout(timeout);
+        if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
+        else resolve(response || {ok: false, users: []});
+      });
+    });
+    return result;
+  } catch (e) {
+    return {ok: false, users: [], error: String(e && e.message || e).slice(0, 120)};
+  } finally {
+    if (tabId != null) try { await chrome.tabs.remove(tabId); } catch (_) {}
+  }
 }
 
-function igSleep(ms){ return new Promise(r => setTimeout(r, ms)); }
-
-/* The full Instagram scan: search, fetch profiles, judge, report to hub.
-   Runs at most once per day. All read-only. */
+/* The full Instagram scan: open search tab, get usernames, fetch profiles,
+   judge, report to hub. All read-only. */
 async function igRunScan(){
   if (!(await stGet('auth', null))) return {ok: false, why: 'signed-out'};
   const now = Date.now();
@@ -899,40 +906,40 @@ async function igRunScan(){
   const runCount = Number(await stGet('igRunCount', 0)) || 0;
   const terms = igfTermsFor(runCount, IG_TERMS_PER_RUN);
 
-  /* search each term and collect unique usernames */
+  /* search via a background tab + content script */
+  const searchResult = await igSearchViaTab(terms);
   const candidates = new Map();
-  for (let i = 0; i < terms.length; i++) {
-    if (i > 0) await igSleep(IG_SEARCH_DELAY_MS);
-    const users = await igSearchTerm(terms[i]);
-    for (const u of users) {
-      if (!candidates.has(u.username)) candidates.set(u.username, u);
+  if (searchResult.ok && Array.isArray(searchResult.users)) {
+    for (const u of searchResult.users) {
+      if (u && u.username && !candidates.has(u.username)) {
+        candidates.set(u.username, {username: u.username, fullName: u.fullName || ''});
+      }
     }
   }
 
   if (candidates.size === 0) {
-    await stSet({igLastScan: {at: now, note: 'no search results', terms: terms.join(', '), found: 0, kept: 0}});
+    const note = searchResult.error ? 'search failed: ' + searchResult.error : 'no search results';
+    await stSet({igLastScan: {at: now, note, terms: terms.join(', '), found: 0, kept: 0}});
     await stSet({igRunCount: runCount + 1});
-    return {ok: true, found: 0, kept: 0};
+    return {ok: true, found: 0, kept: 0, note};
   }
 
-  /* fetch full profiles for each candidate (topsearch gives no bio) */
+  /* fetch full profiles for each candidate */
   const full = [];
   let fetched = 0;
   for (const [handle, partial] of candidates) {
     if (fetched > 0) await igSleep(IG_PROFILE_DELAY_MS);
-    if (fetched >= IG_MAX_PROFILES) break;    /* cap: don't pound Instagram */
+    if (fetched >= IG_MAX_PROFILES) break;
     const profile = await igFetchProfile(handle);
     if (profile) {
       full.push(profile);
     } else {
-      /* fallback: use the partial data from search, with no bio (igfJudge
-         may still score it if the full_name carries enough signal) */
       full.push(partial);
     }
     fetched++;
   }
 
-  /* check which handles are already in the hub so we don't re-insert */
+  /* check which handles are already in the hub */
   const handles = full.map(u => u.username).filter(Boolean);
   let existing = new Set();
   if (handles.length) {
@@ -965,7 +972,6 @@ async function igRunScan(){
       why: (p.why || '').slice(0, 200),
       status: 'new'
     }));
-    /* insert in batches of 20 to stay within PostgREST limits */
     for (let i = 0; i < rows.length; i += 20) {
       const batch = rows.slice(i, i + 20);
       const r = await spApi('/rest/v1/ig_prospects', {
