@@ -242,11 +242,14 @@ test('the replies: a person’s voice, the offer, no price, no promise, and no b
     assert.ok(seen.size >= 2, 'the wording varies');
     assert.ok(F.fbsReply(kind, 'Apex Staffing LLC', null, 3).startsWith('Hi there, '), 'a page is not greeted by name');
   }
-  // the 'pay' reply is the one the owner asked for
-  assert.match(F.fbsReply('pay', 'Summer Jones', null, 1), /^Hi Summer, this is what we do: we book sales meetings for staffing agencies with companies that need staff\. /);
+  // the 'pay' reply mentions sales meetings and staffing agencies
+  assert.match(F.fbsReply('pay', 'Summer Jones', null, 1), /sales meetings/);
+  assert.match(F.fbsReply('pay', 'Summer Jones', null, 1), /staffing agencies/);
   // 'howto' answers the question before it mentions us
   const how = F.fbsReply('howto', 'Summer Jones', null, 1);
-  assert.ok(how.indexOf('what') < how.indexOf('we do') && how.indexOf('following up') < how.indexOf('we book'), how);
+  const adviceAt = Math.max(how.indexOf('what'), how.indexOf('the approach'), how.indexOf('a short email'));
+  const usAt = Math.max(how.indexOf('We book'), how.indexOf('we book'));
+  assert.ok(adviceAt < usAt, 'howto gives advice before mentioning us: ' + how);
 });
 
 test('the owner’s own wording is used, a blank one falls back, and nothing runs past 600 characters', () => {

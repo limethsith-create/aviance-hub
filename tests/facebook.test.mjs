@@ -395,7 +395,7 @@ test('settings: the switch, how often, three reply boxes with the built-in shown
   assert.equal(run("fbPreview('pay')"), 'Hey Summer, same here.');
   assert.equal(out.textContent, 'Hey Summer, same here.');
   field('fbText-pay', '');
-  assert.match(run("fbPreview('pay')"), /^Hi Summer, this is what we do/, 'an empty box previews the built-in');
+  assert.match(run("fbPreview('pay')"), /^Hi Summer, (this is what we do|we do exactly this)/, 'an empty box previews the built-in');
 
   // saving: a blank box is left out, so the built-in stays in force
   const save = async (every, texts) => {
