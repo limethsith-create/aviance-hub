@@ -79,7 +79,7 @@ test('labels: the known kinds have their names, any other kind reads as words', 
   assert.equal(S.amLabel('ig_queue'), 'Instagram list ready');
   assert.equal(S.amLabel('ig_pool_low'), 'Instagram pool low');
   assert.equal(S.amLabel('ig_finder_key'), 'Instagram finder needs its key');
-  assert.equal(S.amLabel('booking_done'), 'booking done');
+  assert.equal(S.amLabel('booking_done'), 'Call booked');
   assert.equal(S.amLabel(''), 'Alert');
   assert.equal(S.amLabel('constructor'), 'constructor', 'a kind is never looked up on the object itself');
 });

@@ -17,6 +17,19 @@ var AM_LABELS = {
   ig_queue: "Instagram list ready",
   ig_pool_low: "Instagram pool low",
   ig_finder_key: "Instagram finder needs its key",
+  site_visit: "Website visitor",
+  booking_started: "Started booking",
+  site_message: "Website message",
+  booking_done: "Call booked",
+  booking_soon: "Call booked, soon",
+  client_message: "Client message",
+  client_request: "Client request",
+  client_unhappy: "Client unhappy",
+  invoice_paid: "Invoice paid",
+  agreement_signed: "Agreement signed",
+  client_booked_call: "Client booked",
+  needs_answer: "Waiting on you",
+  email_engaged: "Email read",
 };
 
 /** Text on one line: no line breaks or control characters (a subject must never carry one). */
