@@ -538,8 +538,11 @@ async function spEnsureAlarms(soon){
   const scan = await chrome.alarms.get(ALARM_SCAN);
   const due = Number(await stGet('nextScanAt', 0)) || 0;
   const never = !(await stGet('lastScan', null));
-  if (!scan || (soon && never)) {
-    const at = soon && never ? Date.now() + 60000 : due > Date.now() + 30000 ? due : Date.now() + 60000;
+  /* also reschedule if the alarm exists but its time has passed (laptop slept
+     through it) or if no scan is due for a long time */
+  const pastDue = scan && due > 0 && due < Date.now() - 60000;
+  if (!scan || (soon && never) || pastDue) {
+    const at = soon && never ? Date.now() + 60000 : due > Date.now() + 30000 && !pastDue ? due : Date.now() + 60000;
     await stSet({nextScanAt: at});
     await chrome.alarms.create(ALARM_SCAN, {when: at});
   }
@@ -743,13 +746,22 @@ function spOnStep(){
   });
 }
 
-/* A scan that stopped half way (Chrome closed, laptop slept) is wrapped up. */
+/* A scan that stopped half way (Chrome closed, laptop slept) is wrapped up.
+   After cleaning up a stale scan, schedule the next one soon so the system
+   resumes scanning right away instead of waiting for a past-due alarm. */
 function spSweep(){
   return spSerial(async () => {
     const scan = await stGet('scan', null);
     if (!scan) return;
     const age = Date.now() - Number(scan.startedAt || 0);
-    if (age >= SP_SCAN_STALE_MS) { await spFinish(scan, 'scan was interrupted'); return; }
+    if (age >= SP_SCAN_STALE_MS) {
+      await spFinish(scan, 'scan was interrupted');
+      /* schedule a fresh scan in 30–60 s so the system resumes right away */
+      const at = Date.now() + 30000 + Math.floor(Math.random() * 30000);
+      await stSet({nextScanAt: at});
+      await chrome.alarms.create(ALARM_SCAN, {when: at});
+      return;
+    }
     if (!(await chrome.alarms.get(ALARM_STEP))) await chrome.alarms.create(ALARM_STEP, {when: Date.now() + 30000});
   });
 }
@@ -1078,7 +1090,7 @@ async function igSchedule(){
 /* ---- wiring ------------------------------------------------------------ */
 
 chrome.runtime.onInstalled.addListener(() => { spEnsureAlarms(false); igSchedule(); });
-chrome.runtime.onStartup.addListener(() => { spEnsureAlarms(false); spSweep(); igSchedule(); });
+chrome.runtime.onStartup.addListener(() => { spEnsureAlarms(true); spSweep(); igSchedule(); });
 
 chrome.alarms.onAlarm.addListener(alarm => {
   if (!alarm) return;
