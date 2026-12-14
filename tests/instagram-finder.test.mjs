@@ -82,7 +82,7 @@ test('everybody else is left out, and the reason is written down', () => {
   assert.match(why({ username: 'coachkim', fullName: 'Kim Lee', biography: 'Staffing agency owner. Helping nurses start your own staffing agency. Free guide below' }), /courses or coaching/);
   assert.match(why({ username: 'lon.rec', fullName: 'Tom Hill', biography: 'Founder, Hill Recruitment. London UK' }), /outside the United States/);
   assert.match(why({ username: 'bob', fullName: 'Bob Stone', biography: 'Recruiter at Aerotek. Dog dad.' }), /own or run/);
-  assert.match(why({ username: 'chef.sam', fullName: 'Sam Park', biography: 'Founder of Park Bakery. Austin, TX' }), /staffing or recruiting/);
+  assert.match(why({ username: 'chef.sam', fullName: 'Sam Park', biography: 'Founder of Park Bakery. Austin, TX' }), /B2B industry/);
   assert.match(why({ username: 'big', fullName: 'Lee Grant', biography: 'CEO of Grant Staffing', followersCount: 900000 }), /too large/);
   assert.match(why({ username: 'has space', fullName: 'A B', biography: 'staffing agency owner' }), /no usable Instagram name/);
   assert.match(why(null), /no usable Instagram name/);

@@ -134,7 +134,9 @@ function igfState(text){
 }
 
 var IGF_ABROAD = /\b(uk|u\.k|london|manchester|england|scotland|ireland|dublin|canada|toronto|vancouver|ontario|alberta|india|mumbai|delhi|bangalore|dubai|uae|abu dhabi|saudi|qatar|australia|sydney|melbourne|nigeria|lagos|abuja|ghana|kenya|nairobi|south africa|johannesburg|philippines|manila|pakistan|karachi|lahore|bangladesh|sri lanka|singapore|malaysia|jamaica|mexico|brazil|germany|france|spain|netherlands|poland|ukraine)\b/i;
-var IGF_INDUSTRY = /staffing|recruit(ing|ment|er)s?\b|head ?hunt|talent (acquisition|agency|partner|solutions)|employment agency|workforce solutions|placement (agency|firm)|executive search|search firm/i;
+/* The industry check: does this profile mention ANY B2B industry that Aviance
+   can serve? Aviance books sales meetings for companies with $10K+ deals. */
+var IGF_INDUSTRY = /staffing|recruit(ing|ment|er)s?\b|head ?hunt|talent (acquisition|agency|partner|solutions)|employment agency|workforce solutions|placement (agency|firm)|executive search|search firm|b2b|saas\b|marketing agency|digital agency|seo agency|branding agency|web design|consulting firm|management consulting|insurance agency|managed services|\bmsp\b|it services|cybersecurity|commercial (real estate|cleaning|construction)|logistics|freight broker|trucking|cold email|lead gen|outbound sales|business development/i;
 var IGF_OWNER = /\b(owner|co-?owner|founder|co-?founder|ceo|c\.e\.o|president|principal|managing (partner|director)|i own|my (staffing|recruiting) (agency|firm|company))\b/i;
 var IGF_SELLER = /start(ing)? (your|a|ur|ya) (own )?(staffing|recruit|nurse staffing|healthcare staffing|agency)|staffing (agency )?(coach|mentor|course|academy|blueprint|bootcamp|masterclass|consultant)|how to start|teach(ing|es)? (you|nurses|others|women|people)|helping (you|nurses|women|people) (start|launch|build)|course|ebook|e-book|masterclass|webinar|free (guide|training|class)/i;
 
@@ -183,13 +185,14 @@ var IGF_W = {
   tied:       8,   /* ...and the title sits next to the staffing words ("staffing agency owner", "Founder of X Staffing") */
   agency:    18,   /* names an agency, firm or niche: staffing agency, recruiting firm, nurse staffing, temp agency...
                       (not counted for an employee: that agency is their employer's) */
+  b2b_biz:   16,   /* runs a B2B service business that is not staffing (SaaS, marketing agency, consulting, etc.) */
   niche:      4,   /* says which kind: healthcare, light industrial, IT... A niche is a real business detail */
   company:    8,   /* the bio names the company (igfCompany reads one) */
   website:    8,   /* links to a site of their own (not Linktree, not another social page) */
   us:         8,   /* a US city or state is in the profile */
   band:       6,   /* 150 to 25,000 followers: the size of a small owner's own account */
   business:   3,   /* Instagram marks it a business account */
-  category:   8,   /* ...and files it under staffing / employment / recruiting */
+  category:   8,   /* ...and files it under staffing / employment / recruiting / business services */
   inhouse:  -25,   /* recruiter, talent acquisition, HR or account manager at a company, with a title not tied to staffing */
   jobad:    -12,   /* the bio is an advert to candidates: "now hiring", "apply today" */
   private:  -15,   /* private account: a message still lands in requests, but nothing can be checked */
@@ -209,6 +212,10 @@ var IGF_W = {
 var IGF_FIT_FLOOR = 35;
 
 var IGF_AGENCY = /staffing (agency|agencies|firm|company|group|services?|solutions|business|partners)|(recruit(ing|ment)|search|placement|employment|temp(orary)?|talent|personnel) (agency|agencies|firm|company)|executive search|workforce solutions|head ?hunting firm/i;
+
+/* B2B service businesses beyond staffing that could buy booked meetings.
+   Only counted when paired with an owner title. */
+var IGF_B2B_BIZ = /\b(saas|b2b|marketing agency|digital (agency|marketing)|seo (agency|company)|branding (agency|studio|firm)|web (design|dev\w*) (agency|firm|studio|company)|consulting (firm|company|group)|management consult\w*|insurance agency|insurance (broker|company)|financial (advisor|advisory|planner|services)|managed services|msp\b|it (services|solutions|consulting|company)|cyber ?security (firm|company)|commercial (real estate|cleaning|services)|logistics (company|firm)|freight (broker|brokerage)|trucking (company|firm)|construction (company|firm)|law firm|accounting (firm|company|practice)|bookkeeping (firm|company))\b/i;
 var IGF_NICHES = [
   [/(health ?care|medical|nurs\w*|allied health|home ?care|clinical|caregiver|cna|travel nurse)\s+(\w+\s+)?(staffing|recruiting|recruitment|placement)/i, 'healthcare staffing'],
   [/(light industrial|industrial|warehouse|manufacturing|logistics)\s+(\w+\s+)?(staffing|recruiting|recruitment|placement)/i, 'light industrial staffing'],
@@ -261,6 +268,12 @@ function igfFit(row){
   else if (niche) { add('agency', niche === 'executive search' ? 'executive search firm' : niche + ' agency'); add('niche', 'names a niche'); }
   else if (m) add('agency', m[0].toLowerCase());
 
+  /* B2B service business that is not staffing — only credit when they own it */
+  if (owner && !inhouse && !m && !niche) {
+    var b2b = IGF_B2B_BIZ.exec(both);
+    if (b2b) add('b2b_biz', b2b[0].toLowerCase().replace(/\b[a-z]/g, function(c){ return c.toUpperCase(); }));
+  }
+
   if (igfCompany(bio)) add('company', 'names their company');
   var url = igfText(r.externalUrl).trim();
   if (/^(https?:\/\/)?[a-z0-9-]+(\.[a-z0-9-]+)+/i.test(url) && !IGF_NOT_A_SITE.test(url)) add('website', 'has a website');
@@ -272,7 +285,9 @@ function igfFit(row){
   else if (followers > 100000) add('huge', 'very large following');
   else if (followers >= 150 && followers <= 25000) add('band', 'small-owner sized following');
   if (r.isBusinessAccount === true) add('business', 'business account');
-  if (/staffing|employment|recruit/i.test(igfText(r.businessCategoryName))) add('category', 'listed as an employment business');
+  var cat = igfText(r.businessCategoryName).toLowerCase();
+  if (/staffing|employment|recruit/i.test(cat)) add('category', 'listed as an employment business');
+  else if (/consult|marketing|advertising|insurance|financial|legal|accounting|technology|software|construction|logistics|real estate|cleaning|professional services|business service/i.test(cat) && owner) add('category', 'listed as a business service');
   if (tied) add('tied', 'title is about the staffing business');
 
   if (inhouse) add('inhouse', 'reads as an employee, not the owner');
@@ -310,9 +325,9 @@ function igfJudge(row){
   if (!/^[a-z0-9._]{1,30}$/.test(handle)) return no('no usable Instagram name');
   var bio = igfText(r.biography), full = igfText(r.fullName);
   var both = igfPlain(full + '\n' + bio);
-  if (!IGF_INDUSTRY.test(both)) return no('does not mention staffing or recruiting');
+  if (!IGF_INDUSTRY.test(both)) return no('does not mention a B2B industry');
   if (!IGF_OWNER.test(both)) return no('does not say they own or run it');
-  if (IGF_SELLER.test(both)) return no('sells courses or coaching, not staffing');
+  if (IGF_SELLER.test(both)) return no('sells courses or coaching, not running a business');
   if (IGF_VENDOR.test(both)) return no('sells to staffing agencies, does not run one');
   if (IGF_MLM.test(both)) return no('network marketing or work-from-home recruiting');
   if (IGF_SEEKER.test(both)) return no('looking for a job');
