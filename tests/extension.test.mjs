@@ -1099,11 +1099,11 @@ test('a page is read until enough posts are in hand, not for a fixed few scrolls
   assert.equal(k('FBX_WANT_FEED'), 30);
   assert.equal(k('FBX_MAX_STEPS'), 20);
   const {fbxEnough} = ctx;
-  assert.equal(fbxEnough(3, 40, 15, 0), false, 'never fewer than six steps, however much the first screen holds');
-  assert.equal(fbxEnough(6, 14, 15, 0), false, 'one short is not enough');
-  assert.equal(fbxEnough(6, 15, 15, 0), true);
-  assert.equal(fbxEnough(12, 3, 15, 5), false, 'a slow page is given time');
-  assert.equal(fbxEnough(12, 3, 15, 6), true, 'a page that stopped growing is not scrolled for ever');
+  assert.equal(fbxEnough(3, 40, 15, 0), false, 'never fewer than four steps, however much the first screen holds');
+  assert.equal(fbxEnough(4, 14, 15, 0), false, 'one short is not enough');
+  assert.equal(fbxEnough(4, 15, 15, 0), true);
+  assert.equal(fbxEnough(12, 3, 15, 2), false, 'a slow page is given time');
+  assert.equal(fbxEnough(12, 3, 15, 3), true, 'a page that stopped growing is not scrolled for ever');
   /* the whole reading fits inside the time the background allows a page */
   const longest = 5000 + k('FBX_MAX_STEPS') * (1000 + 1500 + 600);
   assert.ok(longest < 95000 - 10000, 'even throttled to one timer a second it finishes before the timeout');

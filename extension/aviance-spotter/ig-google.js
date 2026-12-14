@@ -19,6 +19,14 @@ var IGGX_SKIP = /^(explore|about|p|reel|reels|stories|accounts|direct|tags|locat
 
 function iggxSleep(ms){ return new Promise(function(done){ setTimeout(done, ms); }); }
 
+/* Detect Google consent / CAPTCHA pages that block results. */
+function iggxBlocked(){
+  var text = (document.body.innerText || '').slice(0, 2000).toLowerCase();
+  if (/before you continue|antes de continuar/.test(text)) return 'consent';
+  if (/are not a robot|unusual traffic|captcha/.test(text)) return 'captcha';
+  return '';
+}
+
 /* Extract Instagram usernames from the page text and links. */
 function iggxReadPage(){
   var seen = {};
@@ -47,6 +55,16 @@ function iggxReadPage(){
     if (!seen[username]) { seen[username] = true; usernames.push(username); }
   }
 
+  /* Method 3: @username patterns in search result snippets
+     Google sometimes shows the IG handle as "@handle" in descriptions. */
+  var atPattern = /@([a-zA-Z0-9._]{2,30})\b/g;
+  var atMatch;
+  while ((atMatch = atPattern.exec(text)) !== null) {
+    var au = atMatch[1].toLowerCase();
+    if (IGGX_SKIP.test(au)) continue;
+    if (!seen[au]) { seen[au] = true; usernames.push(au); }
+  }
+
   return usernames;
 }
 
@@ -56,6 +74,13 @@ chrome.runtime.onMessage.addListener(function(msg, sender, sendResponse){
   IGGX_STARTED = true;
 
   (async function(){
+    /* detect consent / CAPTCHA pages before reading */
+    var blocked = iggxBlocked();
+    if (blocked) {
+      sendResponse({ok: false, usernames: [], captcha: blocked === 'captcha', consent: blocked === 'consent', blocked: blocked});
+      return;
+    }
+
     /* read the first page of results */
     var usernames = iggxReadPage();
 

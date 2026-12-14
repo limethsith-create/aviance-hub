@@ -187,7 +187,7 @@ function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
 
 /** The inbox has a problem of its own. Stop it now; do not wait for tomorrow. */
 async function inboxTrouble(b: Row, verdict: string, settings: Row, today: string) {
-  const health = snbHealth(b, { authFailed: verdict === "auth", limitHit: verdict === "limit", sent40: 0, bounced40: 0, consecutiveErrors: 0 }, settings);
+  const health = snbHealth(b, { authFailed: verdict === "auth", limitHit: verdict === "limit", sent40: 0, bounced40: 0, consecutiveErrors: verdict === "consecutive" ? 3 : 0 }, settings);
   const patch: Row = { state_since: new Date().toISOString() };
   if (health.action === "needs_attention") patch.state = "needs_attention";
   else { patch.state = "resting"; patch.rest_until = snbAddDays(today, health.restDays); patch.daily_cap = health.cap; patch.active_days = 0; }
@@ -252,6 +252,14 @@ async function sendOne(claim: Row, ctx: { inboxes: Row[]; settings: Row; message
     await unsent(verdict, msg);
     out.failed++;
     if (verdict === "auth" || verdict === "limit") await inboxTrouble(b, verdict, ctx.settings, ctx.today);
+    else if (verdict === "temporary") {
+      // sender_mark_unsent already incremented consecutive_errors in the database;
+      // re-read it and stop the inbox same-day if 3 sends in a row have failed
+      const { data: fresh } = await sb.from("sender_inboxes").select("consecutive_errors").eq("id", b.id).maybeSingle();
+      if (fresh && (fresh.consecutive_errors ?? 0) >= 3) {
+        await inboxTrouble(b, "consecutive", ctx.settings, ctx.today);
+      }
+    }
   }
 }
 

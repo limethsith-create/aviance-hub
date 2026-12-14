@@ -261,7 +261,7 @@ async function fbxRunJoins(token){
    Never fewer than 6 steps, never more than 20, and it stops early when the
    page has stopped growing (the end of the group, or nothing more will load). */
 var FBX_WANT_GROUP = 15, FBX_WANT_FEED = 30;
-var FBX_MIN_STEPS = 6, FBX_MAX_STEPS = 20, FBX_STUCK_STEPS = 6;
+var FBX_MIN_STEPS = 4, FBX_MAX_STEPS = 20, FBX_STUCK_STEPS = 3;
 
 /* Has this reading gone far enough? Pure. */
 function fbxEnough(step, have, want, stuck){

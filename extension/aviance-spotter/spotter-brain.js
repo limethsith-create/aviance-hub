@@ -266,6 +266,22 @@ function fbsJudge(post){
     return yes('howto', 'Asks how to do cold email or cold outreach.');
   }
 
+  /* struggling: tired of referrals, word of mouth is not enough */
+  if (FBS_FIRST.test(low) && FBS_OWNS.test(low) && /\b(tired of|sick of|done with|over) (relying on |depending on )?(referrals?|word of mouth)\b/.test(low)) {
+    return yes('struggling', 'Has a business and is tired of relying on referrals.');
+  }
+
+  /* howto: "what's working for you guys" with a client/business context */
+  if (/\b(what('s| is) working|what works|what are you (guys |all )?(doing|using))\b/.test(low) && FBS_QUESTION.test(low) && topic && FBS_FIRST.test(low)
+      && !/\b(i|we) (help|offer|specialize)\b/.test(low)) {
+    return yes('howto', 'Asks what is working for others to get clients.');
+  }
+
+  /* howto: "how do you scale past [number]" */
+  if (/\b(how (do|did|can|to) (you |i |we )?(scale|grow|get) (past|beyond|over|above|from)\b[^.?!]{0,20}\d)/.test(low) && FBS_FIRST.test(low) && FBS_QUESTION.test(low)) {
+    return yes('howto', 'Asks how to scale their business.');
+  }
+
   return no('not somebody asking for help with clients');
 }
 
@@ -300,9 +316,9 @@ function fbsFirstName(author_name){
    the same group do not read word for word alike. */
 function fbsDefaultReplies(){
   return {
-    pay: 'Hi {{first_name|there}}, {this is what we do|we do exactly this}: we book sales meetings for staffing agencies with companies that need staff. {We handle everything and the first booked call is free — no card, no contract|The first booked call is on us so you can judge it, no strings}. {Message me if you want to hear how it works|Want me to set that up? Message me}.',
-    struggling: 'Hi {{first_name|there}}, {a lot of good agencies hit this exact wall|plenty of solid agencies get stuck right here} — {great at the work, but finding clients is a different game|you are great at what you do, the client side is just brutal}. We book sales meetings for staffing agencies with companies that need staff, and {the first booked call is free so you can judge the quality|your first booked call is on us — see the quality, then decide}. {Message me if you want to hear more|Want me to set that up? Message me}.',
-    howto: 'Hi {{first_name|there}}, {what actually gets replies|the approach that works best} is a short email to the one person who feels the staffing gap — a director of nursing, an ops manager — about {their|that} problem, not about you, then {a few polite follow-ups|you follow up a couple of times}. We book those sales meetings for staffing agencies, and {the first booked call is free — message me if you want to see how|your first booked call is on us. Message me if you want to try it}.'
+    pay: 'Hi {{first_name|there}}, {this is what we do|we do exactly this|this is literally our thing}: we book sales meetings for staffing agencies with companies that need staff. {We handle everything and the first booked call is free — no card, no contract|The first booked call is on us so you can judge it, no strings|We have done this for agencies across the US and your first booked call is free — zero risk}. {Message me if you want to hear how it works|Want me to set that up? Message me|Happy to walk you through it — message me}.',
+    struggling: 'Hi {{first_name|there}}, {a lot of good agencies hit this exact wall|plenty of solid agencies get stuck right here|you are not alone in this — it is the most common problem we see} — {great at the work, but finding clients is a different game|you are great at what you do, the client side is just brutal|the fulfillment side is solid but the pipeline is empty}. We book sales meetings for staffing agencies with companies that need staff, and {the first booked call is free so you can judge the quality|your first booked call is on us — see the quality, then decide|your first booked call costs nothing, so you can decide after you see it work}. {Message me if you want to hear more|Want me to set that up? Message me|Happy to explain how it works — message me}.',
+    howto: 'Hi {{first_name|there}}, {what actually gets replies|the approach that works best|the method that is working right now} is a short email to the one person who feels the staffing gap — {a director of nursing, an ops manager|the hiring manager, the ops director|somebody who actually feels the pain} — about {their|that} problem, not about you, then {a few polite follow-ups|you follow up a couple of times|a few follow-ups spaced out over two weeks}. We book those sales meetings for staffing agencies, and {the first booked call is free — message me if you want to see how|your first booked call is on us. Message me if you want to try it|your first booked call is free — message me if you want to see it in action}.'
   };
 }
 
@@ -312,9 +328,9 @@ function fbsDefaultReplies(){
    for and promise nothing about the reader's trade. */
 function fbsGeneralReplies(){
   return {
-    pay: 'Hi {{first_name|there}}, {this is the kind of work we do|we do exactly this} — we book sales meetings through cold email, mostly for staffing agencies. Tell me what you sell and I will {say honestly|tell you straight} whether we would be a fit. {The first booked call is free either way — no card, no contract|Your first booked call is on us either way, no strings}. {Message me if you are interested|Want me to set that up? Message me}.',
-    struggling: 'Hi {{first_name|there}}, {a lot of good businesses hit this exact wall|this is more common than you would think} — {great at the work, but finding clients is a different game|you are good at what you do, the client side is just brutal}. We book sales meetings through cold email, mostly for staffing agencies. Tell me what you sell and I will {say honestly|tell you straight} if we would be a fit, and {the first booked call is free|your first booked call is on us}. {Message me?|Want me to set it up? Message me}.',
-    howto: 'Hi {{first_name|there}}, {what actually gets replies|the approach that works best} is a short email to the one decision-maker who feels the problem you solve — about {their|that} problem, not about you — then {a few polite follow-ups|you follow up a couple of times}. We book those sales meetings, mostly for staffing agencies, and {the first booked call is free — message me if you want to try it|your first booked call is on us. Message me if you want to see how}.'
+    pay: 'Hi {{first_name|there}}, {this is the kind of work we do|we do exactly this|this is what we specialize in} — we book sales meetings through cold email, mostly for staffing agencies {but we work with other B2B businesses too|and other B2B service businesses}. Tell me what you sell and I will {say honestly|tell you straight|be upfront about} whether we would be a fit. {The first booked call is free either way — no card, no contract|Your first booked call is on us either way, no strings|First booked call is free so you can judge the quality before you spend anything}. {Message me if you are interested|Want me to set that up? Message me|Happy to explain how it works — message me}.',
+    struggling: 'Hi {{first_name|there}}, {a lot of good businesses hit this exact wall|this is more common than you would think|we hear this from business owners all the time} — {great at the work, but finding clients is a different game|you are good at what you do, the client side is just brutal|delivering the work is the easy part, filling the pipeline is the hard part}. We book sales meetings through cold email, mostly for staffing agencies {but we work with other B2B businesses too|and other service businesses}. Tell me what you sell and I will {say honestly|tell you straight} if we would be a fit, and {the first booked call is free|your first booked call is on us|your first booked call costs nothing}. {Message me?|Want me to set it up? Message me|Happy to chat — message me}.',
+    howto: 'Hi {{first_name|there}}, {what actually gets replies|the approach that works best|the method that is working right now} is a short email to the one decision-maker who feels the problem you solve — about {their|that} problem, not about you — then {a few polite follow-ups|you follow up a couple of times|a few follow-ups over two weeks}. We book those sales meetings, mostly for staffing agencies, and {the first booked call is free — message me if you want to try it|your first booked call is on us. Message me if you want to see how|your first booked call is free — message me if you want to see it work}.'
   };
 }
 

@@ -130,6 +130,27 @@ const IG_GOOGLE_QUERIES = [
   'site:instagram.com "logistics company" "owner"',
   'site:instagram.com "freight broker" "owner"',
   'site:instagram.com "trucking company" "owner"',
+  /* ---- accounting / bookkeeping ---- */
+  'site:instagram.com "accounting firm" "owner"',
+  'site:instagram.com "cpa" "firm owner" "clients"',
+  'site:instagram.com "bookkeeping" "business owner"',
+  /* ---- law firms / legal services ---- */
+  'site:instagram.com "law firm" "founder"',
+  'site:instagram.com "attorney" "firm owner"',
+  'site:instagram.com "legal services" "founder" "b2b"',
+  /* ---- real estate brokerages ---- */
+  'site:instagram.com "real estate brokerage" "owner"',
+  'site:instagram.com "commercial real estate" "founder"',
+  'site:instagram.com "real estate" "broker" "b2b leads"',
+  /* ---- home services (high ticket) ---- */
+  'site:instagram.com "hvac company" "owner"',
+  'site:instagram.com "plumbing company" "owner"',
+  'site:instagram.com "electrical contractor" "owner"',
+  'site:instagram.com "roofing company" "owner"',
+  /* ---- auto / dealerships ---- */
+  'site:instagram.com "auto dealer" "owner"',
+  'site:instagram.com "car dealership" "owner"',
+  'site:instagram.com "auto repair" "shop owner"',
   /* ---- people looking for lead gen help ---- */
   'site:instagram.com "need more clients" "b2b"',
   'site:instagram.com "cold email" "agency owner"',
@@ -859,20 +880,29 @@ function igSleep(ms){ return new Promise(r => setTimeout(r, ms)); }
 const IG_PAGE_TIMEOUT_MS = 30000;
 
 /* Fetch a user's profile page and extract structured data from the HTML JSON.
-   Instagram embeds profile data in <script type="application/json" data-sjs>. */
+   Instagram embeds profile data in <script type="application/json" data-sjs>.
+   Retries once after 5 s on failure so a single network hiccup does not lose
+   the handle forever. */
 async function igFetchProfile(handle){
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 15000);
-  try {
-    const res = await fetch('https://www.instagram.com/' + encodeURIComponent(handle) + '/', {
-      signal: ctl.signal,
-      headers: {'Accept': 'text/html,application/xhtml+xml'}
-    });
-    if (!res.ok) return null;
-    const html = await res.text();
-    return igParseProfileHtml(html, handle);
-  } catch (e) { return null; }
-  finally { clearTimeout(timer); }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt > 0) await igSleep(5000);
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 15000);
+    try {
+      const res = await fetch('https://www.instagram.com/' + encodeURIComponent(handle) + '/', {
+        signal: ctl.signal,
+        headers: {'Accept': 'text/html,application/xhtml+xml'}
+      });
+      if (!res.ok) { clearTimeout(timer); continue; }
+      const html = await res.text();
+      clearTimeout(timer);
+      const profile = igParseProfileHtml(html, handle);
+      if (profile) return profile;
+      /* parsed nothing — retry once in case the page was half-loaded */
+      continue;
+    } catch (e) { clearTimeout(timer); continue; }
+  }
+  return null;
 }
 
 /* Parse Instagram profile data out of the page HTML. */
@@ -960,6 +990,25 @@ async function igGoogleSearch(query){
   }
 }
 
+/* Rejected handles: skip handles we already judged and rejected in the last 7 days. */
+const IG_REJECTED_TTL_MS = 7 * 24 * 3600 * 1000;
+const IG_REJECTED_MAX = 2000;
+async function igLoadRejected(){
+  const raw = await stGet('igRejected', {});
+  const now = Date.now(), out = {};
+  for (const h of Object.keys(raw)) {
+    if (now - (Number(raw[h]) || 0) < IG_REJECTED_TTL_MS) out[h] = raw[h];
+  }
+  return out;
+}
+async function igSaveRejected(map){
+  /* keep only the IG_REJECTED_MAX most recent entries */
+  const entries = Object.entries(map).sort((a, b) => b[1] - a[1]).slice(0, IG_REJECTED_MAX);
+  const out = {};
+  for (const [k, v] of entries) out[k] = v;
+  await stSet({igRejected: out});
+}
+
 /* The full Instagram scan: Google search for IG profiles, fetch each profile
    page, judge, report to hub. All read-only. */
 async function igRunScan(){
@@ -983,9 +1032,18 @@ async function igRunScan(){
 
   /* run each Google search and collect usernames */
   const candidates = new Map();
+  const queryNotes = [];              /* per-query status for debugging */
+  let blocked = false;
   for (let i = 0; i < queries.length; i++) {
     if (i > 0) await igSleep(5000 + Math.floor(Math.random() * 3000));
     const result = await igGoogleSearch(queries[i]);
+    if (result.captcha || result.consent || result.blocked) {
+      queryNotes.push(queries[i].slice(0, 60) + ' → ' + (result.blocked || 'blocked'));
+      blocked = true;
+      break;                          /* stop: further queries will also be blocked */
+    }
+    const found = result.ok && Array.isArray(result.usernames) ? result.usernames.length : 0;
+    queryNotes.push(queries[i].slice(0, 60) + ' → ' + found);
     if (result.ok && Array.isArray(result.usernames)) {
       for (const username of result.usernames) {
         if (username && !candidates.has(username)) {
@@ -995,16 +1053,41 @@ async function igRunScan(){
     }
   }
 
+  if (blocked) {
+    await stSet({igLastScan: {at: now, note: 'Google blocked the search (CAPTCHA or consent)', queries: queryNotes.join(' | '), found: 0, kept: 0}});
+    await stSet({igRunCount: runCount + 1});
+    return {ok: false, why: 'blocked', queries: queryNotes};
+  }
+
   if (candidates.size === 0) {
-    await stSet({igLastScan: {at: now, note: 'no results from Google', queries: queries.join(' | '), found: 0, kept: 0}});
+    await stSet({igLastScan: {at: now, note: 'no results from Google: ' + queryNotes.join(' | '), queries: queryNotes.join(' | '), found: 0, kept: 0}});
     await stSet({igRunCount: runCount + 1});
     return {ok: true, found: 0, kept: 0};
   }
 
-  /* fetch full profiles for each candidate */
+  /* load rejected handles cache (judged & rejected in last 7 days) */
+  const rejected = await igLoadRejected();
+
+  /* check which handles are already in the hub BEFORE fetching profiles —
+     each fetch takes 3+ seconds, so skipping known handles saves real time */
+  const allHandles = Array.from(candidates.keys());
+  let existing = new Set();
+  if (allHandles.length) {
+    const handleChunks = [];
+    for (let i = 0; i < allHandles.length; i += 30) handleChunks.push(allHandles.slice(i, i + 30));
+    for (const chunk of handleChunks) {
+      const filter = 'handle=in.(' + chunk.map(h => '"' + h + '"').join(',') + ')';
+      const r = await spApi('/rest/v1/ig_prospects?select=handle&' + filter);
+      if (r.ok && Array.isArray(r.data)) for (const row of r.data) existing.add(String(row.handle || ''));
+    }
+  }
+
+  /* fetch full profiles for each candidate, skipping already-rejected and already-existing handles */
   const full = [];
-  let fetched = 0;
+  let fetched = 0, skippedRejected = 0, skippedExisting = 0;
   for (const [handle, partial] of candidates) {
+    if (rejected[handle]) { skippedRejected++; continue; }
+    if (existing.has(handle)) { skippedExisting++; continue; }
     if (fetched > 0) await igSleep(IG_PROFILE_DELAY_MS);
     if (fetched >= IG_MAX_PROFILES) break;
     const profile = await igFetchProfile(handle);
@@ -1016,22 +1099,17 @@ async function igRunScan(){
     fetched++;
   }
 
-  /* check which handles are already in the hub */
-  const handles = full.map(u => u.username).filter(Boolean);
-  let existing = new Set();
-  if (handles.length) {
-    const handleChunks = [];
-    for (let i = 0; i < handles.length; i += 30) handleChunks.push(handles.slice(i, i + 30));
-    for (const chunk of handleChunks) {
-      const filter = 'handle=in.(' + chunk.map(h => '"' + h + '"').join(',') + ')';
-      const r = await spApi('/rest/v1/ig_prospects?select=handle&' + filter);
-      if (r.ok && Array.isArray(r.data)) for (const row of r.data) existing.add(String(row.handle || ''));
-    }
-  }
-
   /* judge each profile and collect keepers */
   const picks = igfPick(full, IG_KEEP_MAX);
   const newPicks = picks.filter(p => !existing.has(p.handle));
+
+  /* remember handles that were judged and rejected so we don't re-fetch them */
+  const keptHandles = new Set(picks.map(p => p.handle));
+  for (const u of full) {
+    const h = String(u.username || '').toLowerCase();
+    if (h && !keptHandles.has(h)) rejected[h] = now;
+  }
+  await igSaveRejected(rejected);
 
   /* upsert to ig_prospects */
   let added = 0;
@@ -1067,9 +1145,11 @@ async function igRunScan(){
     }});
   }
 
-  const result = {at: now, queries: queries.join(' | '), found: candidates.size, profiles: fetched, kept: picks.length, added, note: 'ok'};
+  const skippedNote = [skippedRejected && skippedRejected + ' rejected before', skippedExisting && skippedExisting + ' already in hub'].filter(Boolean).join(', ');
+  const note = 'ok' + (skippedNote ? ' (' + skippedNote + ')' : '');
+  const result = {at: now, queries: queryNotes.join(' | '), found: candidates.size, profiles: fetched, kept: picks.length, added, skippedRejected, skippedExisting, note};
   await stSet({igLastScan: result, igRunCount: runCount + 1});
-  return {ok: true, found: candidates.size, kept: picks.length, added};
+  return {ok: true, found: candidates.size, kept: picks.length, added, skippedRejected, skippedExisting};
 }
 
 /* Extract first name from a full name. */

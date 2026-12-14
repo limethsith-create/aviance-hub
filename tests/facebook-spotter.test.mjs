@@ -232,7 +232,7 @@ test('the replies: a person’s voice, the offer, no price, no promise, and no b
       assert.ok(r.length <= 600 && r.length > 120, 'short: ' + r.length);
       assert.match(r, /sales meetings/);
       assert.match(r, /staffing agencies/);
-      assert.match(r, /first booked call is (free|on us)/);
+      assert.match(r, /first booked call (is (free|on us)|costs nothing)/);
       assert.match(r, /message me|Message me/, 'it ends by inviting a message');
       assert.ok(!/\$|guarantee|\d+ (meetings|clients)|https?:|www\./i.test(r), 'no price, no promise, no link: ' + r);
       assert.ok(!/\p{Extended_Pictographic}|!/u.test(r), 'no emoji, no shouting');
