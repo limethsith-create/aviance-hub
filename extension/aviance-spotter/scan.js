@@ -317,6 +317,76 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage)
     if (fbxStarted) { reply({ok: true, already: true}); return; }
     fbxStarted = true;
     reply({ok: true});
-    if (msg.mode === 'joins') fbxRunJoins(msg.token); else fbxRun(msg.token);
+    if (msg.mode === 'joins') fbxRunJoins(msg.token);
+    else if (msg.mode === 'replies') fbxRunReplies(msg.token, msg.leadNames || []);
+    else fbxRun(msg.token);
   });
+}
+
+/* ---- reply checking: read the notifications page for lead replies ----- */
+
+/* Read all notification texts from the notifications page. Each notification
+   that mentions someone replying to a comment is a potential lead reply.
+   leadNames = array of author names from fb_leads to match against. */
+async function fbxRunReplies(token, leadNames){
+  await fbxSleep(4000);
+  if (fbxSignedOut(document, location.href)) {
+    try { await chrome.runtime.sendMessage({type: 'aviance-scan-report', token: token, mode: 'replies', signed_out: true, replies: []}); } catch (e) {}
+    return;
+  }
+
+  /* scroll down a few times to load more notifications */
+  for (var i = 0; i < 5; i++) {
+    window.scrollBy(0, 1200);
+    await fbxSleep(800);
+  }
+
+  /* read all notification text from the page */
+  var items = document.querySelectorAll('[role="listitem"], [data-visualcompletion="ignore-dynamic"]');
+  var texts = [];
+  for (var j = 0; j < items.length; j++) {
+    var t = fbxClean(items[j].innerText || '');
+    if (t.length > 10) texts.push(t);
+  }
+
+  /* also try aria-label on links which often has the full notification text */
+  var links = document.querySelectorAll('a[href*="/groups/"]');
+  for (var k = 0; k < links.length; k++) {
+    var label = links[k].getAttribute('aria-label') || '';
+    var linkText = fbxClean(links[k].innerText || '');
+    if (label.length > 15) texts.push(label);
+    if (linkText.length > 15) texts.push(linkText);
+  }
+
+  /* match notification texts against lead names */
+  var nameSet = {};
+  for (var n = 0; n < leadNames.length; n++) {
+    var name = String(leadNames[n] || '').trim();
+    if (name.length >= 2) nameSet[name.toLowerCase()] = name;
+  }
+
+  var replies = [];
+  var seen = {};
+  var allText = texts.join('\n').toLowerCase();
+  for (var low in nameSet) {
+    if (!Object.prototype.hasOwnProperty.call(nameSet, low)) continue;
+    if (allText.indexOf(low) >= 0 && !seen[low]) {
+      seen[low] = true;
+      /* check if this is a reply-type notification (replied, commented, mentioned) */
+      for (var ti = 0; ti < texts.length; ti++) {
+        if (texts[ti].toLowerCase().indexOf(low) >= 0 &&
+            /\b(replied|commented|responded|mentioned|reacted|tagged)\b/i.test(texts[ti])) {
+          replies.push({name: nameSet[low], text: texts[ti].slice(0, 300)});
+          break;
+        }
+      }
+    }
+  }
+
+  try {
+    await chrome.runtime.sendMessage({
+      type: 'aviance-scan-report', token: token, mode: 'replies',
+      signed_out: false, replies: replies, total_notifications: texts.length
+    });
+  } catch (e) { /* background went away */ }
 }

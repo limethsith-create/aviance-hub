@@ -1167,10 +1167,107 @@ async function igSchedule(){
   await chrome.alarms.create(ALARM_IG, {delayInMinutes: 2, periodInMinutes: 30});
 }
 
+/* ---- JOB 4: check Facebook notifications for lead replies --------------- */
+
+const ALARM_REPLIES = 'spot-replies';
+const REPLY_CHECK_MS = 30 * 60 * 1000;    /* every 30 minutes */
+const FB_NOTIF_URL = 'https://www.facebook.com/notifications' + SP_AWAKE;
+
+async function replySchedule(){
+  const alarm = await chrome.alarms.get(ALARM_REPLIES);
+  if (alarm) return;
+  await chrome.alarms.create(ALARM_REPLIES, {delayInMinutes: 5, periodInMinutes: 30});
+}
+
+async function replyCheck(){
+  if (!(await stGet('auth', null))) return {ok: false, why: 'signed-out'};
+  const now = Date.now();
+  const last = await stGet('replyCheckAt', 0);
+  if (now - Number(last) < REPLY_CHECK_MS - 60000) return {ok: true, why: 'recent'};
+
+  /* get lead names from the hub to match against notifications */
+  const r = await spApi('/rest/v1/fb_leads?status=eq.replied&select=author_name');
+  if (!r.ok || !Array.isArray(r.data)) return {ok: false, why: 'could not load leads'};
+  const names = r.data.map(x => String(x.author_name || '').trim()).filter(x => x.length >= 2);
+  if (!names.length) { await stSet({replyCheckAt: now}); return {ok: true, why: 'no replied leads to check'}; }
+
+  /* open the notifications page in a background tab */
+  let tabId = null;
+  try {
+    const tab = await chrome.tabs.create({url: FB_NOTIF_URL, active: false});
+    tabId = tab.id;
+    await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('page load timeout')), 25000);
+      const listener = (id, info) => {
+        if (id === tabId && info.status === 'complete') {
+          chrome.tabs.onUpdated.removeListener(listener);
+          clearTimeout(timeout);
+          resolve();
+        }
+      };
+      chrome.tabs.onUpdated.addListener(listener);
+    });
+    await igSleep(3000);
+
+    /* send message to scan.js to read notifications */
+    const token = Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, '0')).join('');
+    const result = await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('content script timeout')), 20000);
+
+      /* listen for the report back */
+      const handler = (msg, sender) => {
+        if (!msg || msg.type !== 'aviance-scan-report' || msg.token !== token || msg.mode !== 'replies') return;
+        chrome.runtime.onMessage.removeListener(handler);
+        clearTimeout(timeout);
+        resolve(msg);
+      };
+      chrome.runtime.onMessage.addListener(handler);
+
+      /* kick the content script */
+      chrome.tabs.sendMessage(tabId, {type: 'aviance-scan-start', token, mode: 'replies', leadNames: names}).catch(() => {
+        /* content script may not be ready, retry */
+        setTimeout(() => {
+          chrome.tabs.sendMessage(tabId, {type: 'aviance-scan-start', token, mode: 'replies', leadNames: names}).catch(() => {});
+        }, 2000);
+      });
+    });
+
+    /* process any replies found */
+    const replies = Array.isArray(result.replies) ? result.replies : [];
+    let updated = 0;
+    for (const reply of replies) {
+      const name = String(reply.name || '').trim();
+      if (!name) continue;
+      /* update fb_leads status to 'interested' for this person */
+      const up = await spApi('/rest/v1/fb_leads?author_name=eq.' + encodeURIComponent(name) + '&status=eq.replied', {
+        method: 'PATCH',
+        body: {status: 'interested'},
+        headers: {'Prefer': 'return=representation'}
+      });
+      if (up.ok) updated++;
+
+      /* alert the owner */
+      await spApi('/rest/v1/rpc/notify_owner', {method: 'POST', body: {
+        p_kind: 'fb_reply', p_text: name + ' replied to your comment on Facebook!',
+        p_link: '#facebook', p_dedupe: 'fb_reply:' + name, p_count: false
+      }});
+    }
+
+    await stSet({replyCheckAt: now, lastReplyCheck: {at: now, names: names.length, found: replies.length, updated}});
+    return {ok: true, found: replies.length, updated};
+
+  } catch (e) {
+    await stSet({replyCheckAt: now});
+    return {ok: false, error: String(e && e.message || e).slice(0, 120)};
+  } finally {
+    if (tabId != null) try { await chrome.tabs.remove(tabId); } catch (_) {}
+  }
+}
+
 /* ---- wiring ------------------------------------------------------------ */
 
-chrome.runtime.onInstalled.addListener(() => { spEnsureAlarms(false); igSchedule(); });
-chrome.runtime.onStartup.addListener(() => { spEnsureAlarms(true); spSweep(); igSchedule(); });
+chrome.runtime.onInstalled.addListener(() => { spEnsureAlarms(false); igSchedule(); replySchedule(); });
+chrome.runtime.onStartup.addListener(() => { spEnsureAlarms(true); spSweep(); igSchedule(); replySchedule(); });
 
 chrome.alarms.onAlarm.addListener(alarm => {
   if (!alarm) return;
@@ -1180,6 +1277,8 @@ chrome.alarms.onAlarm.addListener(alarm => {
     spOnStep().catch(() => {});
   } else if (alarm.name === ALARM_IG) {
     igRunScan().catch(() => {});
+  } else if (alarm.name === ALARM_REPLIES) {
+    replyCheck().catch(() => {});
   } else if (alarm.name === ALARM_TICK) {
     spAlertsTick().catch(() => {});
     spSweep().catch(() => {});
